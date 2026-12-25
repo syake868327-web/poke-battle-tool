@@ -1,0 +1,284 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>ポケ戦ナビ SV | 写真で相手編成記録・技＆テラスタル使用率・高速ダメージ計算</title>
+  <meta name="description" content="ポケモンSV ランクバトル（シングル）専用の実戦高速ツール。Switchの選出画面を写真撮影して相手の6体編成を記録し、採用技・テラスタルタイプ・持ち物の使用率順確認からワンタップで第9世代ダメージ計算・素早さ比較まで完結。スマホ・PC対応。" />
+  <meta name="keywords" content="ポケモンSV,ダメージ計算,使用率,テラスタル,ランクバトル,シングル,編成記録,選出画面,ポケモンバトルツール,ポケ戦ナビ" />
+  <meta name="robots" content="index, follow, max-image-preview:large" />
+  <meta name="theme-color" content="#dc2626" />
+  <meta name="google-site-verification" content="kjZeXgkBRoAYOMk14SqL6s4MtmTGRAvsRk7Ce5u7bUU" />
+  <link rel="canonical" href="https://syake868327-web.github.io/poke-battle-tool/" />
+
+  <!-- Google Search & Multi-Platform Crawlable Favicons (ICO + 48/96/180/192/512 PNG) -->
+  <link rel="icon" href="./favicon.ico" sizes="48x48" />
+  <link rel="icon" type="image/png" sizes="96x96" href="./favicon-96x96.png" />
+  <link rel="icon" type="image/png" sizes="192x192" href="./favicon-192x192.png" />
+  <link rel="icon" type="image/png" sizes="48x48" href="./favicon-48x48.png" />
+  <link rel="apple-touch-icon" sizes="180x180" href="./apple-touch-icon.png" />
+  <link rel="manifest" href="./site.webmanifest" />
+
+  <!-- Open Graph / Social Preview -->
+  <meta property="og:type" content="website" />
+  <meta property="og:locale" content="ja_JP" />
+  <meta property="og:site_name" content="ポケ戦ナビ SV" />
+  <meta property="og:title" content="ポケ戦ナビ SV | 写真で相手編成記録・技＆テラス使用率・高速ダメ計" />
+  <meta property="og:description" content="選出画面の写真撮影から相手6体の技・テラスタル使用率順確認、ワンタップ高速ダメージ計算まで1画面で完結するスマホ・PC対応ツール。" />
+  <meta property="og:url" content="https://syake868327-web.github.io/poke-battle-tool/" />
+  <meta property="og:image" content="https://syake868327-web.github.io/poke-battle-tool/og-image.png" />
+  <meta name="twitter:card" content="summary_large_image" />
+  <meta name="twitter:title" content="ポケ戦ナビ SV | 編成撮影・技＆テラス使用率・高速ダメ計" />
+  <meta name="twitter:description" content="選出90秒・1ターン45秒で迷わない！相手編成の写真読取＋使用率ランキング＋ワンタップダメ計Webアプリ。" />
+  <meta name="twitter:image" content="https://syake868327-web.github.io/poke-battle-tool/og-image.png" />
+
+  <!-- Structured Data for Google Search Site Name & WebApplication -->
+  <script type="application/ld+json">
+    {
+      "@context": "https://schema.org",
+      "@graph": [
+        {
+          "@type": "WebSite",
+          "name": "ポケ戦ナビ SV",
+          "alternateName": "ポケモンバトルツール ポケ戦ナビ",
+          "url": "https://syake868327-web.github.io/poke-battle-tool/"
+        },
+        {
+          "@type": "WebApplication",
+          "name": "ポケ戦ナビ SV",
+          "url": "https://syake868327-web.github.io/poke-battle-tool/",
+          "description": "写真撮影による相手編成の記録、ポケモンごとの採用技・テラスタルタイプの使用率順表示、ワンタップ第9世代ダメージ計算を統合したポケモンSV対戦支援ツール。",
+          "applicationCategory": "GameApplication",
+          "operatingSystem": "All",
+          "inLanguage": "ja",
+          "offers": {
+            "@type": "Offer",
+            "price": "0",
+            "priceCurrency": "JPY"
+          }
+        }
+      ]
+    }
+  </script>
+
+  <!-- Google Fonts: Inter & Noto Sans JP -->
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@600;700;800;900&family=Noto+Sans+JP:wght@500;700;800;900&display=swap" rel="stylesheet" />
+
+  <link rel="stylesheet" href="./index.css" />
+</head>
+<body>
+  <!-- Top Brand & Global Actions Header -->
+  <header class="app-header">
+    <div class="brand-group">
+      <img src="./favicon-96x96.png" alt="ポケ戦ナビ SV アイコン" class="brand-logo" width="30" height="30" />
+      <h1 class="brand-title">ポケ戦ナビ SV</h1>
+      <span class="brand-sub">編成撮影 × 使用率順 × 1タップ高速ダメ計</span>
+    </div>
+    <div class="header-actions">
+      <select id="reg-select" class="reg-select" aria-label="集計レギュレーション選択">
+        <option value="regi">SV シングル レギュI</option>
+      </select>
+      <button type="button" class="hdr-btn" id="btn-open-history" title="記録した相手編成の履歴">📋 履歴</button>
+      <button type="button" class="hdr-btn" id="btn-open-api" title="Gemini画像認識APIキーの設定">🔑 AIキー設定</button>
+      <button type="button" class="hdr-btn" id="btn-theme-toggle" aria-label="ダークモード切替" title="ライト/ダーク切替">🌓</button>
+    </div>
+  </header>
+
+  <!-- Sticky Opponent 6-Pokémon Bar -->
+  <nav class="opp-team-bar" aria-label="相手パーティ編成バー">
+    <div class="opp-team-inner">
+      <button type="button" class="camera-cta" id="btn-open-camera">
+        📷 写真で編成記録
+      </button>
+
+      <div class="opp-slots" id="opp-slots" role="group" aria-label="相手の6体スロット">
+        <!-- Populated dynamically -->
+      </div>
+
+      <div class="opp-quick-tools">
+        <button type="button" class="quick-add-btn" id="btn-quick-search" title="ポケモン名・略称で検索 (ショートカット: /)">
+          🔍 追加・変更
+        </button>
+        <button type="button" class="quick-add-btn" id="btn-save-opp-record" title="現在の相手6体を履歴に保存">
+          💾 記録
+        </button>
+        <button type="button" class="quick-add-btn" id="btn-clear-opp-all" title="相手6体をクリアして新規入力">
+          🧹 新規
+        </button>
+      </div>
+    </div>
+
+    <!-- Reference Photo Banner (visible after taking/uploading a photo) -->
+    <div class="photo-strip" id="photo-strip" hidden>
+      <div class="photo-strip-left">
+        <img id="photo-thumb" class="photo-thumb" alt="撮影した相手編成プレビュー" />
+        <span id="photo-status-text" class="photo-status">写真を記録しました</span>
+      </div>
+      <button type="button" class="hdr-btn" id="btn-close-photo-strip" aria-label="写真バーを閉じる">✕</button>
+    </div>
+  </nav>
+
+  <!-- Mobile Sticky Live Damage Summary + Instant Tab Switch (< 960px) -->
+  <div class="mobile-sticky-hud" aria-live="polite">
+    <div class="mob-dmg-row">
+      <span class="mob-dmg-summary" id="mob-dmg-summary">読み込み中...</span>
+      <span class="mob-ko-pill" id="mob-ko-pill">-</span>
+    </div>
+    <div class="hp-gauge-track" style="height:8px;">
+      <div class="hp-gauge-guaranteed" id="mob-hp-guar" style="width:100%;"></div>
+      <div class="hp-gauge-roll" id="mob-hp-roll" style="left:100%;width:0%;"></div>
+    </div>
+    <div class="mob-tabs" role="tablist">
+      <button type="button" class="mob-tab active" id="mob-tab-stats" data-mob-tab-btn="stats">📊 技・テラス使用率</button>
+      <button type="button" class="mob-tab" id="mob-tab-calc" data-mob-tab-btn="calc">⚔️ ダメ計・マイPT調整</button>
+    </div>
+  </div>
+
+  <!-- Main Two-Column Cockpit -->
+  <main class="workspace-grid" id="workspace-grid" data-mob-tab="stats">
+    <!-- Left Column: Selected Opponent Usage Rankings -->
+    <section class="pane-card stats-pane" aria-label="相手ポケモンの技・テラスタル使用率">
+      <div id="stats-pane-content">
+        <p style="color:var(--ink-muted);font-weight:700;">統計データを読み込み中...</p>
+      </div>
+    </section>
+
+    <!-- Right Column: Instant Gen 9 Damage & Speed Calculator -->
+    <aside class="pane-card calc-pane" aria-label="高速ダメージ計算コックピット">
+      <div id="calc-pane-content">
+        <p style="color:var(--ink-muted);font-weight:700;">計算エンジンを準備中...</p>
+      </div>
+    </aside>
+  </main>
+
+  <footer class="app-footer">
+    <span>ポケ戦ナビ SV — 選出90秒・1ターン45秒のための高速対戦支援ツール（PC: 数字キー 1〜6 で相手切替 / 「/」で検索 / Ctrl+V でスクショ読取）</span>
+    <span>統計データ: Smogon Battle Stadium Singles（毎月自動更新）※非公式ファンツールです</span>
+  </footer>
+
+  <!-- Modal 1: Camera Capture & AI Team Recognition -->
+  <div class="modal-backdrop" id="modal-camera" hidden>
+    <div class="modal-panel" role="dialog" aria-modal="true" aria-labelledby="camera-modal-title">
+      <div class="modal-head">
+        <h2 class="modal-title" id="camera-modal-title">📷 写真から相手の6体編成を記録</h2>
+        <button type="button" class="close-btn" id="btn-close-camera" data-close-modal="modal-camera" aria-label="閉じる">✕</button>
+      </div>
+      <div class="upload-zone" id="camera-dropzone">
+        <p style="margin:0;font-weight:800;font-size:0.92rem;">Switchの選出画面（見せ合い画面）を撮影・アップロード</p>
+        <p style="margin:4px 0 0;font-size:0.77rem;color:var(--ink-muted);">スマホはカメラ直接起動、PCは画像ドラッグ＆ドロップまたは <strong>Ctrl+V</strong> でスクショ貼り付けに対応</p>
+        <div class="upload-actions">
+          <label class="btn-primary" for="input-camera-capture" style="cursor:pointer;">
+            📸 カメラで撮影する
+          </label>
+          <input id="input-camera-capture" type="file" accept="image/*" capture="environment" hidden />
+
+          <label class="btn-secondary" for="input-file-gallery" style="cursor:pointer;">
+            🖼️ 写真・スクショを選択
+          </label>
+          <input id="input-file-gallery" type="file" accept="image/*" hidden />
+        </div>
+        <img id="scan-preview-img" class="scan-preview-img" alt="読み込んだ編成画像" hidden />
+        <div id="scan-status-box" style="margin-top:10px;font-size:0.82rem;font-weight:700;color:var(--ink-secondary);">
+          撮影すると自動で相手6体を解析し、対戦履歴にも保存します
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Modal 2: Fast Incremental Pokémon Picker -->
+  <div class="modal-backdrop" id="modal-picker" hidden>
+    <div class="modal-panel" role="dialog" aria-modal="true" aria-labelledby="picker-title">
+      <div class="modal-head">
+        <h2 class="modal-title" id="picker-title">ポケモンを選択</h2>
+        <button type="button" class="close-btn" id="btn-close-picker" data-close-modal="modal-picker" aria-label="閉じる">✕</button>
+      </div>
+      <input
+        type="search"
+        id="picker-search-input"
+        class="picker-search-input"
+        placeholder="名前・ひらがな・略称で即検索（例: かみ / 黒バド / 炎ポン / 水ラオス / 暁）"
+        autocomplete="off"
+      />
+      <div class="picker-grid" id="picker-grid"></div>
+    </div>
+  </div>
+
+  <!-- Modal 3: My 6-Pokémon Party Editor -->
+  <div class="modal-backdrop" id="modal-myteam" hidden>
+    <div class="modal-panel" role="dialog" aria-modal="true" aria-labelledby="myteam-title">
+      <div class="modal-head">
+        <h2 class="modal-title" id="myteam-title">🟦 マイパーティ（自分の6体）登録・編集</h2>
+        <button type="button" class="close-btn" id="btn-close-myteam" data-close-modal="modal-myteam" aria-label="閉じる">✕</button>
+      </div>
+      <p style="margin:0 0 10px;font-size:0.78rem;color:var(--ink-muted);font-weight:600;">
+        事前に自分の6体（努力値・性格・持ち物・4つの技）を保存しておくと、対戦中に1タップで全員分の被ダメ・与ダメを即時計算できます（ブラウザに自動保存）。
+      </p>
+      <div id="myteam-editor-body"></div>
+    </div>
+  </div>
+
+  <!-- Modal 4: Recorded Opponent Team History -->
+  <div class="modal-backdrop" id="modal-history" hidden>
+    <div class="modal-panel" role="dialog" aria-modal="true" aria-labelledby="history-title">
+      <div class="modal-head">
+        <h2 class="modal-title" id="history-title">📋 記録した相手編成の履歴（最大20件）</h2>
+        <div style="display:flex;gap:6px;align-items:center;">
+          <button type="button" class="hdr-btn" id="btn-save-in-history">💾 現在の6体を保存</button>
+          <button type="button" class="close-btn" id="btn-close-history" data-close-modal="modal-history" aria-label="閉じる">✕</button>
+        </div>
+      </div>
+      <div class="history-list" id="history-list-body"></div>
+    </div>
+  </div>
+
+  <!-- Modal 5: Gemini API Key Configuration -->
+  <div class="modal-backdrop" id="modal-api" hidden>
+    <div class="modal-panel" role="dialog" aria-modal="true" aria-labelledby="api-modal-title" style="max-width:500px;">
+      <div class="modal-head">
+        <h2 class="modal-title" id="api-modal-title">🔑 Gemini 画像認識 APIキー設定</h2>
+        <button type="button" class="close-btn" id="btn-close-api" data-close-modal="modal-api" aria-label="閉じる">✕</button>
+      </div>
+      <p style="margin:0 0 10px;font-size:0.8rem;color:var(--ink-secondary);line-height:1.55;">
+        Google AI Studioで無料発行できるGemini APIキーを設定すると、Switch画面の写真から相手の6体（フォルム違い含む）を約1〜2秒で自動認識します。<br />
+        <strong>※キーはお使いの端末のブラウザ（localStorage）にのみ保存され、外部サーバーへは一切送信されません。</strong>
+      </p>
+      <label style="display:block;font-size:0.78rem;font-weight:800;margin-bottom:8px;">
+        Gemini API Key
+        <input
+          type="password"
+          id="api-key-input"
+          class="picker-search-input"
+          style="margin-top:4px;height:38px;font-size:0.86rem;"
+          placeholder="AIza..."
+          autocomplete="off"
+        />
+      </label>
+      <label style="display:block;font-size:0.78rem;font-weight:800;margin-bottom:12px;">
+        使用モデル（高速認識には Flash-Lite 推奨）
+        <select id="api-model-select" class="ctrl-select" style="width:100%;margin-top:4px;height:36px;">
+          <option value="gemini-3.5-flash-lite">gemini-3.5-flash-lite（最速・無料枠向き・推奨）</option>
+          <option value="gemini-3.6-flash">gemini-3.6-flash（バランス）</option>
+          <option value="gemini-helium">gemini-helium（高精度 Gemini 4）</option>
+          <option value="gemini-3.8-flash">gemini-3.8-flash</option>
+        </select>
+      </label>
+      <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
+        <a href="https://aistudio.google.com/apikey" target="_blank" rel="noopener noreferrer" style="font-size:0.78rem;font-weight:800;color:var(--accent-cyan);">
+          ↗ Google AI Studio でAPIキーを取得
+        </a>
+        <div style="display:flex;gap:8px;">
+          <button type="button" class="btn-secondary" id="btn-clear-api" style="height:36px;">削除</button>
+          <button type="button" class="btn-primary" id="btn-save-api" style="height:36px;">保存する</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Floating Toast Feedback -->
+  <div id="toast-msg" class="toast-msg" role="status" aria-live="polite" hidden></div>
+
+  <script type="module" src="./js/app.js"></script>
+</body>
+</html>
