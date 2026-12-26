@@ -2,7 +2,6 @@ name: Monthly Smogon SV BSS Stats Update
 
 on:
   schedule:
-    # Run at 03:30 UTC on the 3rd and 10th of every month (right after Smogon publishes monthly stats)
     - cron: '30 3 3,10 * *'
   workflow_dispatch:
 
@@ -21,8 +20,18 @@ jobs:
         with:
           node-version: '22'
 
-      - name: Build latest SV BSS usage data
-        run: node scripts/build-data.mjs
+      - name: Setup Python 3.12 & Pillow
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Install Pillow
+        run: pip install pillow
+
+      - name: Build latest SV BSS usage data & sprite signatures
+        run: |
+          node scripts/build-data.mjs
+          python3 scripts/build-sprite-sigs.py
 
       - name: Commit and push if data changed
         run: |
@@ -32,6 +41,6 @@ jobs:
           if git diff --staged --quiet; then
             echo "No changes in usage statistics."
           else
-            git commit -m "chore(data): update monthly Smogon SV BSS usage stats"
+            git commit -m "chore(data): update monthly Smogon SV BSS latest usage stats"
             git push
           fi

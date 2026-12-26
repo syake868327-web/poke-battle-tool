@@ -1,8 +1,9 @@
 #!/usr/bin/env node
 /**
- * Build authoritative Japanese Pokédex + Move/Ability/Item dictionary + Smogon SV BSS Usage Stats.
- * Zero external npm dependencies (uses Node.js 22 native fetch).
- * Designed to run both locally and monthly via GitHub Actions (.github/workflows/update-stats.yml).
+ * Build Complete National Dex (All 1,025 Species + All Competitive/Battle Forms)
+ * + Full Move/Ability/Item Japanese Dictionary
+ * + Latest SV Ranked Singles (Smogon BSS) Usage Statistics ONLY.
+ * Zero external npm dependencies (Node.js 22 native fetch).
  */
 
 import fs from 'node:fs/promises';
@@ -13,7 +14,7 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(__dirname, '..');
 const DATA_DIR = path.join(ROOT, 'data');
 
-const UA = 'Mozilla/5.0 (compatible; PokeBattleToolStatsBuilder/1.0; +https://github.com/syake868327-web)';
+const UA = 'Mozilla/5.0 (compatible; PokeBattleToolStatsBuilder/2.0; +https://github.com/syake868327-web)';
 
 async function fetchText(url, cacheFile = null) {
   if (cacheFile) {
@@ -23,13 +24,11 @@ async function fetchText(url, cacheFile = null) {
   }
   const res = await fetch(url, { headers: { 'User-Agent': UA } });
   if (!res.ok) throw new Error(`HTTP ${res.status} for ${url}`);
-  const txt = await res.text();
-  return txt;
+  return await res.text();
 }
 
 async function fetchJson(url, cacheFile = null) {
-  const txt = await fetchText(url, cacheFile);
-  return JSON.parse(txt);
+  return JSON.parse(await fetchText(url, cacheFile));
 }
 
 function parseCsv(text) {
@@ -38,13 +37,10 @@ function parseCsv(text) {
   const headers = parseCsvLine(lines[0]);
   const rows = [];
   for (let i = 1; i < lines.length; i++) {
-    const line = lines[i];
-    if (!line) continue;
-    const cols = parseCsvLine(line);
+    if (!lines[i]) continue;
+    const cols = parseCsvLine(lines[i]);
     const obj = {};
-    for (let j = 0; j < headers.length; j++) {
-      obj[headers[j]] = cols[j] ?? '';
-    }
+    for (let j = 0; j < headers.length; j++) obj[headers[j]] = cols[j] ?? '';
     rows.push(obj);
   }
   return rows;
@@ -64,17 +60,12 @@ function parseCsvLine(line) {
         } else {
           inQuotes = false;
         }
-      } else {
-        cur += ch;
-      }
-    } else if (ch === '"') {
-      inQuotes = true;
-    } else if (ch === ',') {
+      } else cur += ch;
+    } else if (ch === '"') inQuotes = true;
+    else if (ch === ',') {
       out.push(cur);
       cur = '';
-    } else {
-      cur += ch;
-    }
+    } else cur += ch;
   }
   out.push(cur);
   return out;
@@ -84,7 +75,98 @@ function toId(str) {
   return String(str || '').toLowerCase().replace(/[^a-z0-9]+/g, '');
 }
 
-// Explicit competitive Japanese form names & battle nicknames for fast 2-char search
+function katakanaToHiragana(str) {
+  return String(str || '').replace(/[\u30a1-\u30f6]/g, (ch) =>
+    String.fromCharCode(ch.charCodeAt(0) - 0x60)
+  );
+}
+
+// Non-playable / cosmetic duplicate formes to exclude so search stays crisp while keeping 100% of distinct species & battle forms
+const SKIP_COSMETIC_FORMES = new Set([
+  'Totem', 'Alola-Totem', 'Busted-Totem', 'Gmax', 'Low-Key-Gmax', 'Rapid-Strike-Gmax',
+  'Cosplay', 'Rock-Star', 'Belle', 'Pop-Star', 'PhD', 'Libre', 'Spiky-eared',
+  'Starter', 'Partner', 'Original', 'Hoenn', 'Sinnoh', 'Unova', 'Kalos', 'World',
+  'Pokeball', 'Fancy', 'Antique', 'Artisan', 'Masterpiece', 'Dada', 'Eternamax',
+  'Teal-Tera', 'Wellspring-Tera', 'Hearthflame-Tera', 'Cornerstone-Tera',
+  'Busted', 'Gulping', 'Gorging', 'Roaming',
+  'Curly-Mega', 'Droopy-Mega', 'Stretchy-Mega', 'F-Mega', 'M-Mega', 'Original-Mega', 'Mega-Z',
+]);
+
+const TYPE_FORM_JA = {
+  Bug: 'むし', Dark: 'あく', Dragon: 'ドラゴン', Electric: 'でんき', Fairy: 'フェアリー',
+  Fighting: 'かくとう', Fire: 'ほのお', Flying: 'ひこう', Ghost: 'ゴースト', Grass: 'くさ',
+  Ground: 'じめん', Ice: 'こおり', Poison: 'どく', Psychic: 'エスパー', Rock: 'いわ',
+  Steel: 'はがね', Water: 'みず',
+};
+
+const FORME_SUFFIX_JA = {
+  '10%': '10%',
+  'Complete': 'パーフェクト',
+  'Attack': 'アタック',
+  'Defense': 'ディフェンス',
+  'Speed': 'スピード',
+  'Origin': 'オリジン',
+  'Sky': 'スカイ',
+  'Therian': '霊獣',
+  'Black': 'ブラック',
+  'White': 'ホワイト',
+  'Resolute': 'かくご',
+  'Pirouette': 'ステップ',
+  'Ash': 'サトシ',
+  'Bond': 'きずな',
+  'Blade': 'ブレード',
+  'Small': '小',
+  'Large': '大',
+  'Super': '特大',
+  'Unbound': 'ときはなたれし',
+  'Pom-Pom': 'ぱちぱち',
+  "Pa'u": 'ふらふら',
+  'Sensu': 'まいまい',
+  'Midnight': 'まよなか',
+  'Dusk': 'たそがれ',
+  'School': 'むれたすがた',
+  'Meteor': 'りゅうせい',
+  'Dusk-Mane': '日食',
+  'Dawn-Wings': '月食',
+  'Ultra': 'ウルトラ',
+  'Low-Key': 'ロー',
+  'Noice': 'ナイス',
+  'Hangry': 'はらぺこ',
+  'Crowned': '王',
+  'Rapid-Strike': '連撃',
+  'Ice': '白馬',
+  'Shadow': '黒馬',
+  'White-Striped': 'しろすじ',
+  'Blue-Striped': 'あおすじ',
+  'Bloodmoon': '赫月',
+  'Hero': 'マイティ',
+  'Droopy': 'たれた',
+  'Stretchy': 'のびた',
+  'Three-Segment': 'みつふし',
+  'Four': '4ひき',
+  'Wellspring': '水',
+  'Hearthflame': '炎',
+  'Cornerstone': '岩',
+  'Terastal': 'テラスタル',
+  'Stellar': 'ステラ',
+  'Sunny': 'たいよう',
+  'Rainy': 'あまみず',
+  'Snowy': 'ゆきぐも',
+  'Sunshine': 'ポジ',
+  'Zen': 'ダルマ',
+  'Galar-Zen': 'ガラルダルマ',
+  'Sandy': 'すなち',
+  'Trash': 'ゴミ',
+  'Burn': 'ブレイズ',
+  'Chill': 'フリーズ',
+  'Douse': 'アクア',
+  'Shock': 'イナズマ',
+  'Eternal': 'えいえん',
+  'Blue': 'ブルー',
+  'Yellow': 'イエロー',
+  'F': '♀',
+};
+
 const FORM_JA_OVERRIDES = {
   calyrexshadow: { ja: 'バドレックス(黒馬)', aliases: ['黒バド', 'こくば', '黒馬バドレックス', 'バド'] },
   calyrexice: { ja: 'バドレックス(白馬)', aliases: ['白バド', 'はくば', '白馬バドレックス'] },
@@ -106,14 +188,12 @@ const FORM_JA_OVERRIDES = {
   enamorus: { ja: 'ラブトロス(化身)', aliases: ['化身ラブトロス'] },
   zaciancrowned: { ja: 'ザシアン(剣の王)', aliases: ['ザシアン', 'けんのおう'] },
   zamazentacrowned: { ja: 'ザマゼンタ(盾の王)', aliases: ['ザマゼンタ', 'たてのおう'] },
-  necrozmaduskmane: { ja: 'ネクロズマ(日食)', aliases: ['日ネク', '日食ネクロズマ', 'たそがれのたてがみ'] },
-  necrozmadawnwings: { ja: 'ネクロズマ(月食)', aliases: ['月ネク', '月食ネクロズマ', 'あかつきのつばさ'] },
+  necrozmaduskmane: { ja: 'ネクロズマ(日食)', aliases: ['日ネク', '日食ネクロズマ'] },
+  necrozmadawnwings: { ja: 'ネクロズマ(月食)', aliases: ['月ネク', '月食ネクロズマ'] },
+  necrozmaultra: { ja: 'ウルトラネクロズマ', aliases: ['ウルネク'] },
   kyuremblack: { ja: 'ブラックキュレム', aliases: ['Bキュレム', '黒キュレム'] },
   kyuremwhite: { ja: 'ホワイトキュレム', aliases: ['Wキュレム', '白キュレム'] },
-  giratinaorigin: { ja: 'ギラティナ(オリジン)', aliases: ['オリジンギラティナ'] },
-  dialgaorigin: { ja: 'ディアルガ(オリジン)', aliases: ['オリジンディアルガ'] },
-  palkiaorigin: { ja: 'パルキア(オリジン)', aliases: ['オリジンパルキア'] },
-  rotomwash: { ja: 'ウォッシュロトム', aliases: ['水ロトム', 'ミトム', '洗濯機'] },
+  rotomwash: { ja: 'ウォッシュロトム', aliases: ['水ロトム', 'ミトム'] },
   rotomheat: { ja: 'ヒートロトム', aliases: ['炎ロトム', 'ヒトム'] },
   rotommow: { ja: 'カットロトム', aliases: ['草ロトム', 'カトム'] },
   rotomfrost: { ja: 'フロストロトム', aliases: ['氷ロトム', 'フロトム'] },
@@ -127,25 +207,16 @@ const FORM_JA_OVERRIDES = {
   basculegion: { ja: 'イダイトウ♂', aliases: ['イダイトウオス'] },
   oinkolognef: { ja: 'パフュートン♀', aliases: [] },
   meowsticf: { ja: 'ニャオニクス♀', aliases: [] },
-  palafinhero: { ja: 'イルカマン(マイティ)', aliases: ['マイティイルカマン', 'イルカマン'] },
-  terapagosterastal: { ja: 'テラパゴス(テラスタル)', aliases: ['テラパゴス'] },
-  terapagosstellar: { ja: 'テラパゴス(ステラ)', aliases: ['ステラテラパゴス'] },
-  zygarde10: { ja: 'ジガルデ(10%)', aliases: ['10%ジガルデ'] },
-  zygardecomplete: { ja: 'ジガルデ(パーフェクト)', aliases: ['パーフェクトジガルデ'] },
-  lycanrocdusk: { ja: 'ルガルガン(たそがれ)', aliases: ['黄昏ルガルガン'] },
-  lycanrocmidnight: { ja: 'ルガルガン(まよなか)', aliases: ['真夜中ルガルガン'] },
-  toxtricitylowkey: { ja: 'ストリンダー(ロー)', aliases: [] },
-  mausholdfour: { ja: 'イッカネズミ', aliases: ['ネズミ'] },
-  dudunsparcethreesegment: { ja: 'ノココッチ(みつふし)', aliases: [] },
-  sinistchamasterpiece: { ja: 'ヤバソチャ', aliases: [] },
+  palafinhero: { ja: 'イルカマン(マイティ)', aliases: ['マイティイルカマン'] },
+  terapagosterastal: { ja: 'テラパゴス(テラスタル)', aliases: [] },
+  terapagosstellar: { ja: 'テラパゴス(ステラ)', aliases: [] },
 };
 
-// Popular shorthand aliases for top SV meta species
 const SPECIES_ALIASES = {
   fluttermane: ['カミ', 'ハバカミ'],
   chienpao: ['パオ', 'パオジ'],
   tinglu: ['ディン'],
-  chiyu: ['イーユイ', '魚'],
+  chiyu: ['イーユイ'],
   wochien: ['チオン'],
   koraidon: ['コライ'],
   miraidon: ['ミライ'],
@@ -174,26 +245,39 @@ const SPECIES_ALIASES = {
   quaquaval: ['ウェーニ'],
   clodsire: ['ドオー'],
   gliscor: ['グライ'],
-  alomomola: ['ママン', 'ママンボウ'],
+  alomomola: ['ママン'],
   grimmsnarl: ['ロンゲ'],
   sneasler: ['オオニュー'],
   kyogre: ['オーガ'],
   groudon: ['グラ'],
-  hooh: ['ホウオウ'],
   eternatus: ['ダイナ', 'ムゲン'],
-  lunala: ['ルナア'],
-  solgaleo: ['ソルガ'],
-  terapagos: ['パゴス'],
+  ferrothorn: ['ナット'],
+  tapukoko: ['コケコ'],
+  tapulele: ['テテフ'],
+  tapufini: ['レヒレ'],
+  tapubulu: ['ブルル'],
+  aegislash: ['ガルド'],
+  celesteela: ['カグヤ'],
+  kartana: ['ツルギ'],
+  dracovish: ['ノラゴン'],
+  cinderace: ['エース'],
+  rillaboom: ['ゴリラ'],
+  dragapult: ['ドラパ'],
+  garchomp: ['ガブ'],
+  gyarados: ['ギャラ'],
+  tyranitar: ['バンギ'],
+  metagross: ['グロス'],
+  salamence: ['マンダ'],
+  volcarona: ['ガモス'],
+  hydreigon: ['サザン'],
+  excadrill: ['ドリュ'],
+  hippowdon: ['カバ'],
+  corviknight: ['アマガ'],
+  toxapex: ['ドヒド'],
+  porygon2: ['ポリ2'],
+  porygonz: ['ポリZ'],
 };
 
-const REGION_PREFIXES = [
-  ['hisui', 'ヒスイ', ['H', 'ヒスイ']],
-  ['alola', 'アローラ', ['A', 'アローラ']],
-  ['galar', 'ガラル', ['G', 'ガラル']],
-  ['paldea', 'パルデア', ['P', 'パルデア']],
-];
-
-// PokéAPI slug alignment for forms whose Showdown ID differs from PokéAPI pokemon.csv identifier
 const POKEAPI_SLUG_MAP = {
   calyrexshadow: 'calyrex-shadow',
   calyrexice: 'calyrex-ice',
@@ -215,6 +299,7 @@ const POKEAPI_SLUG_MAP = {
   zamazentacrowned: 'zamazenta-crowned',
   necrozmaduskmane: 'necrozma-dusk',
   necrozmadawnwings: 'necrozma-dawn',
+  necrozmaultra: 'necrozma-ultra',
   kyuremblack: 'kyurem-black',
   kyuremwhite: 'kyurem-white',
   giratinaorigin: 'giratina-origin',
@@ -243,12 +328,14 @@ const POKEAPI_SLUG_MAP = {
   terapagosstellar: 'terapagos-stellar',
   mimikyu: 'mimikyu-disguised',
   eiscue: 'eiscue-ice',
+  eiscuenoice: 'eiscue-noice',
   morpeko: 'morpeko-full-belly',
+  morpekohangry: 'morpeko-hangry',
   tatsugiri: 'tatsugiri-curly',
   maushold: 'maushold-family-of-four',
   mausholdfour: 'maushold-family-of-four',
   dudunsparce: 'dudunsparce-two-segment',
-  basculegion: 'basculegion-male',
+  dudunsparcethreesegment: 'dudunsparce-three-segment',
   lycanroc: 'lycanroc-midday',
   lycanrocdusk: 'lycanroc-dusk',
   lycanrocmidnight: 'lycanroc-midnight',
@@ -265,67 +352,130 @@ const POKEAPI_SLUG_MAP = {
   shayminsky: 'shaymin-sky',
   shaymin: 'shaymin-land',
   hoopaunbound: 'hoopa-unbound',
-  hoopa: 'hoopa',
   keldeoresolute: 'keldeo-resolute',
   keldeo: 'keldeo-ordinary',
   meloetta: 'meloetta-aria',
+  meloettapirouette: 'meloetta-pirouette',
   deoxysattack: 'deoxys-attack',
   deoxysdefense: 'deoxys-defense',
   deoxysspeed: 'deoxys-speed',
   deoxys: 'deoxys-normal',
+  aegislash: 'aegislash-shield',
+  aegislashblade: 'aegislash-blade',
+  wishiwashi: 'wishiwashi-solo',
+  wishiwashischool: 'wishiwashi-school',
+  darmanitan: 'darmanitan-standard',
+  darmanitanzen: 'darmanitan-zen',
+  darmanitangalar: 'darmanitan-galar-standard',
+  darmanitangalarzen: 'darmanitan-galar-zen',
+  wormadam: 'wormadam-plant',
+  wormadamsandy: 'wormadam-sandy',
+  wormadamtrash: 'wormadam-trash',
+  gourgeist: 'gourgeist-average',
+  gourgeistsmall: 'gourgeist-small',
+  gourgeistlarge: 'gourgeist-large',
+  gourgeistsuper: 'gourgeist-super',
+  pumpkaboo: 'pumpkaboo-average',
+  pumpkaboosmall: 'pumpkaboo-small',
+  pumpkaboolarge: 'pumpkaboo-large',
+  pumpkaboosuper: 'pumpkaboo-super',
 };
 
-function katakanaToHiragana(str) {
-  return String(str || '').replace(/[\u30a1-\u30f6]/g, (ch) =>
-    String.fromCharCode(ch.charCodeAt(0) - 0x60)
-  );
+function buildJapaneseFormName(id, entry, baseJa) {
+  const aliases = new Set(SPECIES_ALIASES[id] || []);
+  if (FORM_JA_OVERRIDES[id]) {
+    for (const a of FORM_JA_OVERRIDES[id].aliases) aliases.add(a);
+    return { ja: FORM_JA_OVERRIDES[id].ja, aliases: [...aliases] };
+  }
+  const f = entry.forme;
+  if (!f) return { ja: baseJa, aliases: [...aliases] };
+
+  if (f === 'Mega') {
+    aliases.add(`M${baseJa}`);
+    return { ja: `メガ${baseJa}`, aliases: [...aliases] };
+  }
+  if (f === 'Mega-X') {
+    aliases.add(`M${baseJa}X`);
+    return { ja: `メガ${baseJa}X`, aliases: [...aliases] };
+  }
+  if (f === 'Mega-Y') {
+    aliases.add(`M${baseJa}Y`);
+    return { ja: `メガ${baseJa}Y`, aliases: [...aliases] };
+  }
+  if (f === 'Primal') {
+    return { ja: `ゲンシ${baseJa}`, aliases: [...aliases] };
+  }
+  if (f === 'Alola') {
+    aliases.add(`A${baseJa}`);
+    return { ja: `アローラ${baseJa}`, aliases: [...aliases] };
+  }
+  if (f === 'Galar') {
+    aliases.add(`G${baseJa}`);
+    return { ja: `ガラル${baseJa}`, aliases: [...aliases] };
+  }
+  if (f === 'Hisui') {
+    aliases.add(`H${baseJa}`);
+    return { ja: `ヒスイ${baseJa}`, aliases: [...aliases] };
+  }
+  if (f === 'Paldea') {
+    aliases.add(`P${baseJa}`);
+    return { ja: `パルデア${baseJa}`, aliases: [...aliases] };
+  }
+
+  if (TYPE_FORM_JA[f]) {
+    return { ja: `${baseJa}(${TYPE_FORM_JA[f]})`, aliases: [...aliases] };
+  }
+  if (FORME_SUFFIX_JA[f]) {
+    if (f === 'F') return { ja: `${baseJa}♀`, aliases: [...aliases] };
+    return { ja: `${baseJa}(${FORME_SUFFIX_JA[f]})`, aliases: [...aliases] };
+  }
+
+  return { ja: `${baseJa}(${f})`, aliases: [...aliases] };
 }
 
-async function discoverLatestSvBssSources() {
-  // Scan Smogon stats index for the latest SV BSS (gen9bss*, excluding champions) months
+async function discoverLatestSingleSvRegulation() {
   const indexHtml = await fetchText('https://www.smogon.com/stats/');
   const months = [...indexHtml.matchAll(/href="(202[4-9]-\d{2})\//g)]
     .map((m) => m[1])
     .sort()
     .reverse();
 
-  console.log(`Found ${months.length} recent Smogon months (newest: ${months[0]})`);
+  let latestReg = null;
+  const entries = [];
 
-  // Check newest months for SV BSS (gen9bssreg*-1500.json)
-  const foundByReg = new Map(); // reg -> [{ month, file, url }]
-  for (const month of months.slice(0, 30)) {
+  for (const month of months.slice(0, 24)) {
     const dirHtml = await fetchText(`https://www.smogon.com/stats/${month}/chaos/`);
-    const matches = [...dirHtml.matchAll(/href="(gen9bss[a-z0-9]*-1500\.json)"/g)].map((m) => m[1]);
-    for (const file of matches) {
-      const reg = file.replace(/-1500\.json$/, '');
-      if (!foundByReg.has(reg)) foundByReg.set(reg, []);
-      foundByReg.get(reg).push({
+    const matches = [...dirHtml.matchAll(/href="(gen9bss[a-z0-9]*-1500\.json)"/g)]
+      .map((m) => m[1])
+      .sort();
+    if (!matches.length) continue;
+
+    if (!latestReg) {
+      // Pick the latest SV BSS regulation found in the newest available SV month
+      latestReg = matches[matches.length - 1].replace(/-1500\.json$/, '');
+    }
+    if (matches.includes(`${latestReg}-1500.json`)) {
+      entries.push({
         month,
-        reg,
-        file,
-        url: `https://www.smogon.com/stats/${month}/chaos/${file}`,
+        reg: latestReg,
+        url: `https://www.smogon.com/stats/${month}/chaos/${latestReg}-1500.json`,
       });
     }
-    if (
-      (foundByReg.get('gen9bssregi')?.length || 0) >= 5 &&
-      (foundByReg.get('gen9bssregj')?.length || 0) >= 3 &&
-      (foundByReg.get('gen9bssregg')?.length || 0) >= 3 &&
-      (foundByReg.get('gen9bssregh')?.length || 0) >= 3
-    ) {
-      break;
-    }
+    if (entries.length >= 5) break;
   }
-  return foundByReg;
+
+  if (!latestReg || !entries.length) {
+    throw new Error('Could not find any SV BSS stats on Smogon');
+  }
+  return { latestReg, entries };
 }
 
-async function aggregateRegStats(entries, maxMonths = 4, label = '') {
-  // Fetch up to maxMonths recent chaos JSONs and merge weighted by battle count so small tail months don't add noise
-  const slice = entries.slice(0, maxMonths);
+async function aggregateLatestStats(latestReg, entries) {
   let totalBattles = 0;
   const merged = new Map();
   const usedMonths = [];
 
-  for (const entry of slice) {
+  for (const entry of entries) {
     const json = await fetchJson(entry.url);
     const battles = Number(json?.info?.['number of battles'] || 0);
     if (battles <= 0) continue;
@@ -336,7 +486,7 @@ async function aggregateRegStats(entries, maxMonths = 4, label = '') {
       const denom = Object.values(pdata.Abilities || {}).reduce((a, b) => a + b, 0);
       if (denom <= 0) continue;
       const usageRate = Number(pdata.usage || 0);
-      const battleShare = usageRate * battles; // weighted presence across battles
+      const battleShare = usageRate * battles;
 
       if (!merged.has(pokeName)) {
         merged.set(pokeName, {
@@ -369,9 +519,8 @@ async function aggregateRegStats(entries, maxMonths = 4, label = '') {
     }
   }
 
-  // Sort by usage descending
   const sorted = [...merged.entries()]
-    .filter(([, v]) => v.rawCount >= 8 && v.battleShare > 0)
+    .filter(([, v]) => v.rawCount >= 5 && v.battleShare > 0)
     .sort((a, b) => b[1].battleShare - a[1].battleShare);
 
   const list = [];
@@ -400,8 +549,10 @@ async function aggregateRegStats(entries, maxMonths = 4, label = '') {
     });
   }
 
+  const regCode = latestReg.replace(/^gen9bss/, '').toUpperCase();
   return {
-    label,
+    label: `SV シングル 最新（${regCode}）`,
+    smogonFormat: latestReg,
     totalBattles,
     months: usedMonths,
     updatedAt: new Date().toISOString().slice(0, 10),
@@ -411,8 +562,12 @@ async function aggregateRegStats(entries, maxMonths = 4, label = '') {
 
 async function main() {
   await fs.mkdir(DATA_DIR, { recursive: true });
-  const cacheDir = '/tmp/s';
+  // Remove obsolete multi-regulation files if present
+  for (const oldFile of ['stats-regi.json', 'stats-regj.json', 'stats-regg.json', 'stats-regh.json']) {
+    try { await fs.unlink(path.join(DATA_DIR, oldFile)); } catch {}
+  }
 
+  const cacheDir = '/tmp/s';
   console.log('Loading Showdown Pokédex & Moves + PokéAPI Japanese CSVs...');
   const [
     showdownDex,
@@ -438,12 +593,9 @@ async function main() {
     fetchText('https://raw.githubusercontent.com/PokeAPI/pokeapi/master/data/v2/csv/item_names.csv', path.join(cacheDir, 'item_names.csv')),
   ]);
 
-  // Build Japanese name lookup tables (prefer local_language_id === '11' kanji/official or '1' kana; for Pokémon/moves/abilities/items '1' is official game kana/kanji, '11' has kanji where applicable - actually in Pokémon games Japanese Pokémon/Move/Ability/Item names are local_language_id=1!)
   const speciesJaByNum = new Map();
   for (const r of parseCsv(speciesNamesCsv)) {
-    if (r.local_language_id === '1') {
-      speciesJaByNum.set(Number(r.pokemon_species_id), r.name);
-    }
+    if (r.local_language_id === '1') speciesJaByNum.set(Number(r.pokemon_species_id), r.name);
   }
 
   const pokeApiBySlug = new Map();
@@ -486,142 +638,44 @@ async function main() {
     const ja = itemNumToJa.get(Number(r.id));
     if (ja) itemIdToJa.set(toId(r.identifier), ja);
   }
-  // Extra item aliases where Showdown slug differs slightly from PokéAPI slug
   const EXTRA_ITEM_JA = {
-    heavyboots: 'あつぞこブーツ',
-    heavydutyboots: 'あつぞこブーツ',
-    assaultvest: 'とつげきチョッキ',
-    boosterenergy: 'ブーストエナジー',
-    clearamulet: 'クリアチャーム',
-    covertcloak: 'おんみつマント',
-    loadeddice: 'いかさまダイス',
-    punchingglove: 'パンチグローブ',
-    mirrorherb: 'ものまねハーブ',
-    abilityshield: 'とくせいガード',
-    hearthflamemask: 'かまどのめん',
-    wellspringmask: 'いどみずのめん',
-    cornerstonemask: 'いしずえのめん',
-    rustedshield: 'くちたたて',
-    rustedsword: 'くちたけん',
-    weaknesspolicy: 'じゃくてんほけん',
-    safetygoggles: 'ぼうじんゴーグル',
-    utilityumbrella: 'ばんのうがさ',
-    throatspray: 'のどスプレー',
-    ejectpack: 'だっしゅつパック',
-    ejectbutton: 'だっしゅつボタン',
-    redcard: 'レッドカード',
-    blunderpolicy: 'からぶりほけん',
-    roomservice: 'ルームサービス',
-    protectivepads: 'ぼうごパット',
-    terrainextender: 'グランドコート',
-    electricseed: 'エレキシード',
-    grassyseed: 'グラスシード',
-    mistyseed: 'ミストシード',
-    psychicseed: 'サイコシード',
-    blackglasses: 'くろいメガネ',
-    nevermeltice: 'とけないこおり',
-    twistedspoon: 'まがるスプーン',
+    heavyboots: 'あつぞこブーツ', heavydutyboots: 'あつぞこブーツ', assaultvest: 'とつげきチョッキ',
+    boosterenergy: 'ブーストエナジー', clearamulet: 'クリアチャーム', covertcloak: 'おんみつマント',
+    loadeddice: 'いかさまダイス', punchingglove: 'パンチグローブ', mirrorherb: 'ものまねハーブ',
+    abilityshield: 'とくせいガード', hearthflamemask: 'かまどのめん', wellspringmask: 'いどみずのめん',
+    cornerstonemask: 'いしずえのめん', rustedshield: 'くちたたて', rustedsword: 'くちたけん',
+    weaknesspolicy: 'じゃくてんほけん', safetygoggles: 'ぼうじんゴーグル', utilityumbrella: 'ばんのうがさ',
+    throatspray: 'のどスプレー', ejectpack: 'だっしゅつパック', ejectbutton: 'だっしゅつボタン',
+    redcard: 'レッドカード', blunderpolicy: 'からぶりほけん', roomservice: 'ルームサービス',
+    protectivepads: 'ぼうごパット', terrainextender: 'グランドコート', electricseed: 'エレキシード',
+    grassyseed: 'グラスシード', mistyseed: 'ミストシード', psychicseed: 'サイコシード',
+    blackglasses: 'くろいメガネ', nevermeltice: 'とけないこおり', twistedspoon: 'まがるスプーン',
     silverpowder: 'ぎんのこな',
   };
   for (const [k, v] of Object.entries(EXTRA_ITEM_JA)) {
     if (!itemIdToJa.has(k)) itemIdToJa.set(k, v);
   }
 
-  console.log('Discovering latest Smogon SV BSS stats...');
-  const foundByReg = await discoverLatestSvBssSources();
+  console.log('Fetching latest SV BSS regulation stats...');
+  const { latestReg, entries } = await discoverLatestSingleSvRegulation();
+  console.log(`Latest SV BSS regulation: ${latestReg} (${entries.map((e) => e.month).join(', ')})`);
+  const latestStats = await aggregateLatestStats(latestReg, entries);
+  const statPokeIds = new Set(latestStats.pokemon.map((p) => p.id));
 
-  const regConfigs = [
-    { key: 'regi', smogon: 'gen9bssregi', label: 'SV シングル レギュI（禁伝2体・現行）', months: 5 },
-    { key: 'regj', smogon: 'gen9bssregj', label: 'SV シングル レギュJ（幻解禁）', months: 3 },
-    { key: 'regg', smogon: 'gen9bssregg', label: 'SV シングル レギュG（禁伝1体）', months: 3 },
-    { key: 'regh', smogon: 'gen9bssregh', label: 'SV シングル レギュH（一般枠のみ）', months: 3 },
-  ];
-  const knownSmogon = new Set(regConfigs.map((r) => r.smogon));
-  for (const [smogonKey, entries] of foundByReg.entries()) {
-    if (!knownSmogon.has(smogonKey) && entries.length > 0 && entries[0].month >= '2026-07') {
-      const shortKey = smogonKey.replace(/^gen9bss/, '') || smogonKey;
-      regConfigs.unshift({
-        key: shortKey,
-        smogon: smogonKey,
-        label: `SV シングル ${shortKey.toUpperCase()}（最新）`,
-        months: 3,
-      });
-    }
-  }
-
-  const statsOutputs = {};
-  const allStatPokeIds = new Set();
-  const allStatMoveIds = new Set();
-  const allStatItemIds = new Set();
-  const allStatAbilIds = new Set();
-
-  for (const cfg of regConfigs) {
-    const entries = foundByReg.get(cfg.smogon);
-    if (!entries?.length) {
-      console.warn(`Warning: no entries found for ${cfg.smogon}`);
-      continue;
-    }
-    console.log(`Aggregating ${cfg.smogon} from ${entries.slice(0, cfg.months).map((e) => e.month).join(', ')}...`);
-    const agg = await aggregateRegStats(entries, cfg.months, cfg.label);
-    agg.regKey = cfg.key;
-    agg.smogonFormat = cfg.smogon;
-    statsOutputs[cfg.key] = agg;
-
-    for (const p of agg.pokemon) {
-      allStatPokeIds.add(p.id);
-      for (const [m] of p.moves) allStatMoveIds.add(m);
-      for (const [it] of p.items) allStatItemIds.add(it);
-      for (const [ab] of p.abilities) allStatAbilIds.add(ab);
-    }
-  }
-
-  // Build Pokédex entries: include all Pokémon appearing in any SV BSS regulation PLUS all standard Gen 1-9 non-CAP/non-Mega/non-Gmax playable entries with num 1..1025
+  // Build ALL 1,025 National Dex Pokémon + all battle/regional/Mega/form variants
   const dexPokemon = {};
+  const coveredSpeciesNums = new Set();
+
   for (const [id, entry] of Object.entries(showdownDex)) {
     if (!entry.num || entry.num < 1 || entry.num > 1025) continue;
-    if (entry.isNonstandard && !allStatPokeIds.has(id)) {
-      // Skip Past-only Megas / Gmax / Pokestar / CAP unless present in SV BSS stats
-      continue;
-    }
-    if (
-      (entry.forme && /^(Mega|Mega-X|Mega-Y|Gmax|Primal|Totem|Starter|Cosplay|Rock-Star|Belle|Pop-Star|PhD|Libre|Spiky-eared|Busted|Gulping|Gorging|Noice|Hangry|Sunny|Rainy|Snowy|Zen|Pirouette|Ash|Eternal)$/i.test(entry.forme)) &&
-      !allStatPokeIds.has(id)
-    ) {
-      continue;
-    }
-    // Keep all stats Pokémon + base forms + notable regional/SV forms
-    const keepByDefault =
-      allStatPokeIds.has(id) ||
-      !entry.forme ||
-      FORM_JA_OVERRIDES[id] ||
-      /^(Hisui|Alola|Galar|Paldea)/i.test(entry.forme || '');
-    if (!keepByDefault) continue;
+    if (['CAP', 'Pokestar', 'Custom'].includes(entry.isNonstandard)) continue;
+    if (entry.forme && SKIP_COSMETIC_FORMES.has(entry.forme) && !statPokeIds.has(id)) continue;
 
+    coveredSpeciesNums.add(entry.num);
     const baseJa = speciesJaByNum.get(entry.num) || entry.name;
-    let ja = baseJa;
-    const aliases = new Set(SPECIES_ALIASES[id] || []);
+    const { ja, aliases } = buildJapaneseFormName(id, entry, baseJa);
 
-    if (FORM_JA_OVERRIDES[id]) {
-      ja = FORM_JA_OVERRIDES[id].ja;
-      for (const a of FORM_JA_OVERRIDES[id].aliases) aliases.add(a);
-    } else if (entry.forme) {
-      const fLow = entry.forme.toLowerCase();
-      let matchedRegion = false;
-      for (const [prefix, jaRegion, regShort] of REGION_PREFIXES) {
-        if (fLow.startsWith(prefix)) {
-          ja = `${jaRegion}${baseJa}`;
-          aliases.add(`${regShort[0]}${baseJa}`);
-          matchedRegion = true;
-          break;
-        }
-      }
-      if (!matchedRegion) {
-        ja = `${baseJa}(${entry.forme})`;
-      }
-    }
-
-    // Resolve sprite ID from PokéAPI pokemon.csv
-    const slugCandidate = POKEAPI_SLUG_MAP[id] || toId(entry.name);
+    const slugCandidate = POKEAPI_SLUG_MAP[id] || entry.name.toLowerCase().replace(/[^a-z0-9-]+/g, '-');
     const spriteId =
       pokeApiBySlug.get(slugCandidate) ||
       pokeApiByIdClean.get(toId(slugCandidate)) ||
@@ -629,13 +683,11 @@ async function main() {
       pokeApiDefaultBySpecies.get(entry.num) ||
       entry.num;
 
-    // Collect abilities
     const abils = [];
     for (const k of ['0', '1', 'H', 'S']) {
       if (entry.abilities?.[k]) {
         const aid = toId(entry.abilities[k]);
         if (!abils.includes(aid)) abils.push(aid);
-        allStatAbilIds.add(aid);
       }
     }
 
@@ -644,9 +696,10 @@ async function main() {
       id,
       num: entry.num,
       ja,
+      baseJa,
       hira: katakanaToHiragana(ja),
       en: entry.name,
-      aliases: [...aliases],
+      ...(aliases.length ? { aliases } : {}),
       types: entry.types.map((t) => t.toLowerCase()),
       bs: [bs.hp, bs.atk, bs.def, bs.spa, bs.spd, bs.spe],
       w: entry.weightkg || 10,
@@ -655,11 +708,10 @@ async function main() {
     };
   }
 
-  // Build Moves dictionary (all Gen 9 playable moves + any stat moves)
+  // Build ALL Moves across Gen 1-9 (excluding Z-moves/Max moves)
   const dexMoves = {};
   for (const [id, mv] of Object.entries(showdownMoves)) {
-    if (mv.isNonstandard && !allStatMoveIds.has(id)) continue;
-    if (mv.isZ || mv.isMax) continue;
+    if (mv.isZ || mv.isMax || mv.isNonstandard === 'CAP' || mv.isNonstandard === 'LGPE') continue;
     const ja = moveIdToJa.get(id) || mv.name;
     const flags = [];
     if (mv.flags?.contact) flags.push('contact');
@@ -669,7 +721,6 @@ async function main() {
     if (mv.flags?.pulse) flags.push('pulse');
     if (mv.flags?.bullet) flags.push('bullet');
     if (mv.flags?.sound) flags.push('sound');
-    if (mv.flags?.wind) flags.push('wind');
     if (mv.willCrit) flags.push('crit');
 
     let multihit = null;
@@ -687,64 +738,21 @@ async function main() {
       prio: mv.priority || 0,
       ...(multihit ? { mh: multihit } : {}),
       ...(flags.length ? { fl: flags } : {}),
-      ...(mv.overrideOffensiveStat ? { offStat: mv.overrideOffensiveStat } : {}),
-      ...(mv.overrideDefensiveStat ? { defStat: mv.overrideDefensiveStat } : {}),
-      ...(mv.overrideOffensivePokemon ? { offPoke: mv.overrideOffensivePokemon } : {}),
     };
   }
 
-  // Build Abilities & Items Japanese lookup maps (include all known competitive items & abilities)
-  const dexAbilities = {};
-  for (const [aid, ja] of abilIdToJa.entries()) {
-    dexAbilities[aid] = ja;
-  }
-
-  const dexItems = {};
-  for (const [iid, ja] of itemIdToJa.entries()) {
-    dexItems[iid] = ja;
-  }
-
-  // Verify coverage on primary stats (regi)
-  const primary = statsOutputs.regi;
-  let missingPoke = 0;
-  let missingMove = 0;
-  let missingItem = 0;
-  let missingAbil = 0;
-  for (const p of primary.pokemon) {
-    if (!dexPokemon[p.id]) {
-      console.warn('Missing Pokemon in dex:', p.id, p.nameEn);
-      missingPoke++;
-    }
-    for (const [m] of p.moves) {
-      if (!dexMoves[m]) {
-        console.warn('Missing Move in dex:', m);
-        missingMove++;
-      }
-    }
-    for (const [it] of p.items) {
-      if (!dexItems[it]) {
-        console.warn('Missing Item JA:', it);
-        missingItem++;
-      }
-    }
-    for (const [ab] of p.abilities) {
-      if (!dexAbilities[ab]) {
-        console.warn('Missing Ability JA:', ab);
-        missingAbil++;
-      }
-    }
-  }
+  const dexAbilities = Object.fromEntries(abilIdToJa.entries());
+  const dexItems = Object.fromEntries(itemIdToJa.entries());
 
   const dexPayload = {
     generatedAt: new Date().toISOString(),
-    regulations: Object.values(statsOutputs).map((s) => ({
-      key: s.regKey,
-      label: s.label,
-      smogonFormat: s.smogonFormat,
-      totalBattles: s.totalBattles,
-      months: s.months,
-      updatedAt: s.updatedAt,
-    })),
+    regulation: {
+      label: latestStats.label,
+      smogonFormat: latestStats.smogonFormat,
+      totalBattles: latestStats.totalBattles,
+      months: latestStats.months,
+      updatedAt: latestStats.updatedAt,
+    },
     pokemon: dexPokemon,
     moves: dexMoves,
     abilities: dexAbilities,
@@ -752,12 +760,10 @@ async function main() {
   };
 
   await fs.writeFile(path.join(DATA_DIR, 'dex.json'), JSON.stringify(dexPayload));
-  for (const [key, statObj] of Object.entries(statsOutputs)) {
-    await fs.writeFile(path.join(DATA_DIR, `stats-${key}.json`), JSON.stringify(statObj));
-  }
+  await fs.writeFile(path.join(DATA_DIR, 'stats-latest.json'), JSON.stringify(latestStats));
 
   console.log(
-    `Done! Pokemon=${Object.keys(dexPokemon).length}, Moves=${Object.keys(dexMoves).length}, Missing=[P:${missingPoke}, M:${missingMove}, I:${missingItem}, A:${missingAbil}]`
+    `Done! SpeciesCovered=${coveredSpeciesNums.size}/1025, TotalForms=${Object.keys(dexPokemon).length}, Moves=${Object.keys(dexMoves).length}`
   );
 }
 

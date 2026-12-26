@@ -1,5 +1,6 @@
 /**
- * ポケ戦ナビ SV — Fast Opponent Team Recorder, Usage Ranking Viewer & Gen 9 Damage Cockpit
+ * ポケ戦ナビ SV — API-Key-Free Team Photo Scanner, Usage Ranking Viewer & Gen 9 Damage Cockpit
+ * Covers All 1,025 National Dex Species (1,291 Forms) + Latest SV Ranked Singles Stats
  */
 
 import {
@@ -15,23 +16,21 @@ import {
 } from './calc.js';
 
 import {
-  DEFAULT_GEMINI_MODELS,
-  getSavedApiKey,
-  setSavedApiKey,
-  getSavedModel,
-  setSavedModel,
-  preparePhotoForScan,
-  recognizeTeamFromPhoto,
+  LAYOUT_PRESETS,
+  loadSpriteSignatures,
+  preparePhotoCanvas,
+  computeSlotBoxes,
+  matchSixSlotsVisually,
+  detectPokemonNamesViaLocalOcr,
 } from './vision.js';
 
-const STORAGE_MY_TEAM = 'pbt_my_team_v1';
-const STORAGE_OPP_TEAM = 'pbt_opp_team_v1';
-const STORAGE_HISTORY = 'pbt_battle_history_v1';
+const STORAGE_MY_TEAM = 'pbt_my_team_v2';
+const STORAGE_OPP_TEAM = 'pbt_opp_team_v2';
+const STORAGE_HISTORY = 'pbt_battle_history_v2';
 const STORAGE_THEME = 'pbt_theme_v1';
 
 const SPRITE_BASE = 'https://raw.githubusercontent.com/PokeAPI/sprites/master/sprites/pokemon/';
 
-// Competitive items quick list (always available in dropdowns in addition to the Pokémon's top statistical items)
 const COMMON_COMP_ITEMS = [
   'none',
   'choicespecs',
@@ -83,39 +82,42 @@ const BOOST_MOVE_EFFECTS = {
 
 const state = {
   dex: null,
-  regKey: 'regi',
-  statsByReg: {},
-  statMap: new Map(), // pokeId -> stat entry in active regulation
+  latestStats: null,
+  statMap: new Map(),
+  rankMap: new Map(),
   topOrderIds: [],
+  allDexOrderedIds: [],
 
-  // Opponent 6-slot team (array of 6 fighter objects or null)
   oppTeam: [null, null, null, null, null, null],
   oppIdx: 0,
 
-  // My 6-slot saved team
   myTeam: [],
   myIdx: 0,
 
-  // Direction: 'def' (Opponent -> Me) | 'atk' (Me -> Opponent)
   direction: 'def',
   activeOppMove: '',
   activeMyMove: '',
 
-  // Field / Environment
   env: {
-    weather: '',   // '' (auto by ability), 'sun', 'rain', 'sand', 'snow', 'none'
-    terrain: '',   // '' (auto by ability), 'electric', 'grassy', 'psychic', 'misty', 'none'
+    weather: '',
+    terrain: '',
     screen: false,
     isCrit: false,
-    hazardPct: 0,  // 0, 0.125, 0.25
+    hazardPct: 0,
   },
 
-  // Captured photo reference
-  currentPhoto: null, // { visionDataUrl, thumbDataUrl, statusText }
+  currentPhoto: null,
   history: [],
 
-  // UI Modal contexts
-  pickerContext: null, // { target: 'opp' | 'my-edit', slotIndex: number }
+  // Scanner state (100% client-side, zero API key)
+  scanSession: null, // { canvas, thumbDataUrl, visionDataUrl, presetKey, region, slots, ocrOverrides }
+
+  // Picker state
+  pickerContext: null, // { target: 'opp' | 'my-edit' | 'scan-slot', slotIndex: number }
+  pickerSortMode: 'usage', // 'usage' | 'dex'
+  pickerFilteredIds: [],
+  pickerRenderedCount: 0,
+
   editingMySlot: 0,
   mobTab: 'stats',
 };
@@ -154,9 +156,6 @@ function showToast(msg) {
   }, 2300);
 }
 
-/**
- * Create a default Fighter state from Smogon BSS #1 statistical build
- */
 function createFighterFromStats(pokeId) {
   const pDex = state.dex.pokemon[pokeId];
   if (!pDex) return null;
@@ -169,7 +168,6 @@ function createFighterFromStats(pokeId) {
     nature = parsed.nature;
     evs = parsed.evs;
   } else {
-    // Intelligent fallback spread based on base stats
     const isPhys = pDex.bs[1] >= pDex.bs[3];
     if (pDex.bs[5] >= 95) {
       nature = isPhys ? 'Jolly' : 'Timid';
@@ -189,12 +187,10 @@ function createFighterFromStats(pokeId) {
 
   const ability = st?.abilities?.[0]?.[0] || pDex.abilities?.[0] || 'none';
 
-  // Pick top 4 moves (prioritizing at least 1 damaging move first)
   const rawMoves = (st?.moves || []).map(([m]) => m).filter((m) => state.dex.moves[m]);
   const atkMoves = rawMoves.filter((m) => state.dex.moves[m]?.cat !== 'Z');
   const moves = rawMoves.slice(0, 4);
   if (moves.length === 0) {
-    // Fallback basic STAB moves if unranked species
     const fallbackByType = {
       normal: 'bodyslam', fire: 'flamethrower', water: 'surf', electric: 'thunderbolt',
       grass: 'energyball', ice: 'icebeam', fighting: 'closecombat', poison: 'sludgebomb',
@@ -267,13 +263,11 @@ function applyQuickPreset(fighter, presetKey) {
 }
 
 function loadPersistedTeams() {
-  // History
   try {
     const rawH = JSON.parse(localStorage.getItem(STORAGE_HISTORY) || '[]');
     if (Array.isArray(rawH)) state.history = rawH;
   } catch {}
 
-  // My Team (6 Pokémon)
   let loadedMy = null;
   try {
     const rawMy = JSON.parse(localStorage.getItem(STORAGE_MY_TEAM) || 'null');
@@ -289,7 +283,6 @@ function loadPersistedTeams() {
     state.myTeam = sampleMyIds.map((id) => createFighterFromStats(id));
   }
 
-  // Opponent Team (6 slots)
   let loadedOpp = null;
   try {
     const rawOpp = JSON.parse(localStorage.getItem(STORAGE_OPP_TEAM) || 'null');
@@ -311,43 +304,35 @@ function loadPersistedTeams() {
 }
 
 function saveMyTeam() {
-  try {
-    localStorage.setItem(STORAGE_MY_TEAM, JSON.stringify(state.myTeam));
-  } catch {}
+  try { localStorage.setItem(STORAGE_MY_TEAM, JSON.stringify(state.myTeam)); } catch {}
 }
 
 function saveOppTeam() {
-  try {
-    localStorage.setItem(STORAGE_OPP_TEAM, JSON.stringify(state.oppTeam));
-  } catch {}
+  try { localStorage.setItem(STORAGE_OPP_TEAM, JSON.stringify(state.oppTeam)); } catch {}
 }
 
 function saveHistory() {
   try {
     localStorage.setItem(STORAGE_HISTORY, JSON.stringify(state.history.slice(0, 20)));
   } catch {
-    // If quota exceeded due to thumbnails, trim oldest thumbnails
     for (let i = state.history.length - 1; i >= 5; i--) {
       if (state.history[i]) state.history[i].thumb = null;
     }
-    try {
-      localStorage.setItem(STORAGE_HISTORY, JSON.stringify(state.history.slice(0, 15)));
-    } catch {}
+    try { localStorage.setItem(STORAGE_HISTORY, JSON.stringify(state.history.slice(0, 15))); } catch {}
   }
 }
 
-function recordCurrentOpponentToHistory(sourceLabel = '手動記録', thumbDataUrl = null) {
+function recordCurrentOpponentToHistory(sourceLabel = '編成記録', thumbDataUrl = null) {
   const validIds = state.oppTeam.filter(Boolean).map((f) => f.id);
   if (!validIds.length) {
     showToast('記録する相手ポケモンが選択されていません');
     return;
   }
-  // Avoid duplicate back-to-back identical saves within 10 seconds
   const topRecent = state.history[0];
   if (
     topRecent &&
     JSON.stringify(topRecent.ids) === JSON.stringify(validIds) &&
-    Date.now() - topRecent.ts < 8000
+    Date.now() - topRecent.ts < 6000
   ) {
     if (thumbDataUrl && !topRecent.thumb) {
       topRecent.thumb = thumbDataUrl;
@@ -360,10 +345,8 @@ function recordCurrentOpponentToHistory(sourceLabel = '手動記録', thumbDataU
     id: `h_${Date.now()}`,
     ts: Date.now(),
     source: sourceLabel,
-    regKey: state.regKey,
     ids: validIds,
     thumb: thumbDataUrl || state.currentPhoto?.thumbDataUrl || null,
-    memo: '',
   });
   state.history = state.history.slice(0, 20);
   saveHistory();
@@ -396,90 +379,6 @@ function getActiveMy() {
   return state.myTeam[state.myIdx] || state.myTeam[0] || null;
 }
 
-async function loadRegulationStats(regKey) {
-  if (!state.statsByReg[regKey]) {
-    const res = await fetch(`./data/stats-${regKey}.json`);
-    if (!res.ok) throw new Error(`Failed to load stats-${regKey}.json`);
-    state.statsByReg[regKey] = await res.json();
-  }
-  state.regKey = regKey;
-  const stObj = state.statsByReg[regKey];
-  state.statMap = new Map();
-  state.topOrderIds = [];
-  for (const p of stObj.pokemon) {
-    state.statMap.set(p.id, p);
-    state.topOrderIds.push(p.id);
-  }
-}
-
-/* ==========================================================================
-   Rendering Functions (Fast, Batched DOM Updates)
-   ========================================================================== */
-
-function renderAll() {
-  renderHeaderState();
-  renderOppSlots();
-  renderPhotoStrip();
-  renderLeftStatsPane();
-  renderRightCalcPane();
-}
-
-function renderHeaderState() {
-  const apiBtn = document.getElementById('btn-open-api');
-  if (apiBtn) {
-    const hasKey = Boolean(getSavedApiKey());
-    apiBtn.classList.toggle('has-key', hasKey);
-    apiBtn.innerHTML = hasKey ? '🔑 AI認識ON' : '🔑 AIキー設定';
-  }
-  const regSel = document.getElementById('reg-select');
-  if (regSel && regSel.value !== state.regKey) {
-    regSel.value = state.regKey;
-  }
-}
-
-function renderOppSlots() {
-  const container = document.getElementById('opp-slots');
-  if (!container) return;
-
-  container.innerHTML = state.oppTeam
-    .map((f, idx) => {
-      const isActive = idx === state.oppIdx;
-      if (!f) {
-        return `
-          <button type="button" class="opp-slot empty ${isActive ? 'active' : ''}" data-opp-slot="${idx}" id="opp-slot-${idx}" title="タップして相手ポケモンを選択">
-            <span>＋ 枠${idx + 1}</span>
-          </button>
-        `;
-      }
-      const pDex = state.dex.pokemon[f.id];
-      const teraDot =
-        f.tera && f.tera !== 'none'
-          ? `<span class="opp-slot-tera-dot t-${escapeHtml(f.tera)}" title="テラス: ${TYPE_JA[f.tera]}"></span>`
-          : '';
-      return `
-        <div class="opp-slot ${isActive ? 'active' : ''}" data-opp-slot="${idx}" id="opp-slot-${idx}" role="button" tabindex="0">
-          ${teraDot}
-          <button type="button" class="opp-slot-clear" data-opp-change="${idx}" title="この枠のポケモンを変更">✎</button>
-          <img class="opp-slot-sprite" src="${spriteUrl(pDex)}" alt="${escapeHtml(pDex.ja)}" loading="eager" />
-          <span class="opp-slot-name">${escapeHtml(pDex.ja.replace(/\(.*\)/, ''))}</span>
-        </div>
-      `;
-    })
-    .join('');
-}
-
-function renderPhotoStrip() {
-  const strip = document.getElementById('photo-strip');
-  if (!strip) return;
-  if (!state.currentPhoto) {
-    strip.hidden = true;
-    return;
-  }
-  strip.hidden = false;
-  document.getElementById('photo-thumb').src = state.currentPhoto.visionDataUrl;
-  document.getElementById('photo-status-text').textContent = state.currentPhoto.statusText || '撮影画像を参照中';
-}
-
 function resolveDisplayMove(mId, fighter) {
   const mv = state.dex.moves[mId];
   if (!mv) return null;
@@ -506,6 +405,59 @@ function resolveDisplayMove(mId, fighter) {
   return { ...mv, type, ja, bp, cat };
 }
 
+/* ==========================================================================
+   Rendering Functions
+   ========================================================================== */
+
+function renderAll() {
+  renderOppSlots();
+  renderPhotoStrip();
+  renderLeftStatsPane();
+  renderRightCalcPane();
+}
+
+function renderOppSlots() {
+  const container = document.getElementById('opp-slots');
+  if (!container) return;
+
+  container.innerHTML = state.oppTeam
+    .map((f, idx) => {
+      const isActive = idx === state.oppIdx;
+      if (!f) {
+        return `
+          <button type="button" class="opp-slot empty ${isActive ? 'active' : ''}" data-opp-slot="${idx}" id="opp-slot-${idx}" title="タップして相手ポケモンを選択">
+            <span>＋ 枠${idx + 1}</span>
+          </button>
+        `;
+      }
+      const pDex = state.dex.pokemon[f.id];
+      const teraDot =
+        f.tera && f.tera !== 'none'
+          ? `<span class="opp-slot-tera-dot t-${escapeHtml(f.tera)}" title="テラス: ${TYPE_JA[f.tera]}"></span>`
+          : '';
+      return `
+        <button type="button" class="opp-slot ${isActive ? 'active' : ''}" data-opp-slot="${idx}" id="opp-slot-${idx}" title="${escapeHtml(pDex.ja)}（選択中をもう一度タップで変更）">
+          ${teraDot}
+          <img class="opp-slot-sprite" src="${spriteUrl(pDex)}" alt="${escapeHtml(pDex.ja)}" loading="eager" />
+          <span class="opp-slot-name">${escapeHtml(pDex.ja.replace(/\(.*\)/, ''))}</span>
+        </button>
+      `;
+    })
+    .join('');
+}
+
+function renderPhotoStrip() {
+  const strip = document.getElementById('photo-strip');
+  if (!strip) return;
+  if (!state.currentPhoto) {
+    strip.hidden = true;
+    return;
+  }
+  strip.hidden = false;
+  document.getElementById('photo-thumb').src = state.currentPhoto.visionDataUrl;
+  document.getElementById('photo-status-text').textContent = state.currentPhoto.statusText || '写真を記録しました';
+}
+
 function renderLeftStatsPane() {
   const container = document.getElementById('stats-pane-content');
   if (!container) return;
@@ -514,8 +466,8 @@ function renderLeftStatsPane() {
   if (!opp) {
     container.innerHTML = `
       <div style="padding:28px 12px;text-align:center;color:var(--ink-muted);">
-        <p style="font-weight:800;font-size:0.95rem;margin:0 0 10px;">上の枠または「📷 写真で編成記録」から相手ポケモンを選択してください</p>
-        <button type="button" class="btn-primary" id="btn-empty-pick">🔍 ポケモンを検索・選択</button>
+        <p style="font-weight:800;font-size:0.94rem;margin:0 0 10px;">上の枠または「📷 写真で編成記録」から相手ポケモンを選択してください</p>
+        <button type="button" class="btn-primary" id="btn-empty-pick">🔍 全1025種からポケモンを選択</button>
       </div>
     `;
     document.getElementById('btn-empty-pick')?.addEventListener('click', () => openPokemonPicker('opp', state.oppIdx));
@@ -524,7 +476,7 @@ function renderLeftStatsPane() {
 
   const pDex = state.dex.pokemon[opp.id];
   const st = state.statMap.get(opp.id);
-  const regMeta = state.statsByReg[state.regKey];
+  const regMeta = state.latestStats;
 
   const typeBadges = pDex.types
     .map((t) => `<span class="type-pill t-${t}">${TYPE_JA[t]}</span>`)
@@ -537,14 +489,13 @@ function renderLeftStatsPane() {
 
   const rankText = st
     ? `使用率 #${st.rank}（${st.usage}%）`
-    : '統計圏外（種族値データ対応）';
+    : `図鑑No.${pDex.num}（全種ダメ計対応）`;
 
   const bsHtml = STAT_KEYS.map((k, i) => `<span class="bs-item"><span>${k}</span>${pDex.bs[i]}</span>`).join('');
 
-  // Tera Types Usage List
   const teraList = st?.tera?.length
     ? st.tera
-    : pDex.types.map((t, i) => [t, i === 0 ? 60 : 30]);
+    : pDex.types.map((t, i) => [t, i === 0 ? 65 : 35]);
 
   const teraHtml = teraList
     .map(([t, pct]) => {
@@ -556,16 +507,15 @@ function renderLeftStatsPane() {
             <span class="tera-gem"></span>
             <span class="tera-name">${TYPE_JA[t] || t}</span>
           </span>
-          <span class="tera-pct">${pct}%</span>
+          <span class="tera-pct">${st?.tera?.length ? `${pct}%` : '一致'}</span>
         </button>
       `;
     })
     .join('');
 
-  // Moves Usage Ranking List
   const movesList = st?.moves?.length
     ? st.moves
-    : opp.moves.map((m) => [m, 100]);
+    : opp.moves.map((m) => [m, 0]);
 
   const movesHtml = movesList
     .map(([mId, pct], index) => {
@@ -574,9 +524,10 @@ function renderLeftStatsPane() {
       const isCurrentCalcMove = state.direction === 'def' && state.activeOppMove === mId;
       const catLabel = mv.cat === 'P' ? '物理' : mv.cat === 'S' ? '特殊' : '変化';
       const bpLabel = mv.cat === 'Z' ? (BOOST_MOVE_EFFECTS[mId]?.label || '変化') : `威力${mv.bp || '-'}`;
+      const pctLabel = pct > 0 ? `${pct}%` : '候補';
       return `
         <button type="button" class="move-row t-${mv.type} ${isCurrentCalcMove ? 'active' : ''}" data-tap-opp-move="${mId}">
-          <span class="move-row-fill" style="width:${Math.min(100, pct)}%"></span>
+          <span class="move-row-fill" style="width:${Math.min(100, pct || 35)}%"></span>
           <span class="move-row-left">
             <span class="move-rank">${index + 1}</span>
             <span class="type-pill t-${mv.type}">${TYPE_JA[mv.type]}</span>
@@ -585,14 +536,13 @@ function renderLeftStatsPane() {
           <span class="move-meta">
             <span class="cat-tag cat-${mv.cat}">${catLabel}</span>
             <span class="bp-tag">${escapeHtml(bpLabel)}</span>
-            <span class="move-pct">${pct}%</span>
+            <span class="move-pct">${pctLabel}</span>
           </span>
         </button>
       `;
     })
     .join('');
 
-  // Items / Abilities / Spreads Usage Chips
   const itemsHtml = (st?.items || [])
     .slice(0, 6)
     .map(([it, pct]) => {
@@ -601,10 +551,10 @@ function renderLeftStatsPane() {
     })
     .join('');
 
-  const abilsHtml = (st?.abilities?.length ? st.abilities : pDex.abilities.map((a) => [a, 100]))
+  const abilsHtml = (st?.abilities?.length ? st.abilities : pDex.abilities.map((a) => [a, 0]))
     .map(([ab, pct]) => {
       const act = opp.ability === ab;
-      return `<button type="button" class="stat-chip ${act ? 'active' : ''}" data-set-opp-abil="${ab}">${escapeHtml(abilityJa(ab))} <span class="stat-chip-pct">${pct}%</span></button>`;
+      return `<button type="button" class="stat-chip ${act ? 'active' : ''}" data-set-opp-abil="${ab}">${escapeHtml(abilityJa(ab))}${pct > 0 ? ` <span class="stat-chip-pct">${pct}%</span>` : ''}</button>`;
     })
     .join('');
 
@@ -648,14 +598,14 @@ function renderLeftStatsPane() {
 
     <div class="sec-head">
       <h3 class="sec-title">⚔️ 採用技 使用率ランキング</h3>
-      <span class="sec-hint">技タップで即ダメージ計算（積み技はランク反映）</span>
+      <span class="sec-hint">技タップで即ダメ計（積み技はランク反映）</span>
     </div>
     <div class="moves-list">${movesHtml}</div>
 
     <div class="meta-subgrid">
       <div>
         <div class="sec-head"><h3 class="sec-title">🎒 持ち物 使用率順</h3></div>
-        <div class="chip-wrap">${itemsHtml || '<span class="sec-hint">データなし</span>'}</div>
+        <div class="chip-wrap">${itemsHtml || '<span class="sec-hint">右欄から持ち物を選択可能</span>'}</div>
       </div>
       <div>
         <div class="sec-head"><h3 class="sec-title">✨ 特性・主な配分</h3></div>
@@ -664,12 +614,11 @@ function renderLeftStatsPane() {
       </div>
     </div>
 
-    <div style="margin-top:11px;font-size:0.71rem;color:var(--ink-muted);display:flex;justify-content:space-between;flex-wrap:wrap;gap:6px;">
-      <span>集計元: Smogon ${escapeHtml(regMeta?.smogonFormat || '')} (${(regMeta?.totalBattles || 0).toLocaleString()}戦 / GitHub Actions毎月自動更新)</span>
+    <div style="margin-top:11px;font-size:0.71rem;color:var(--ink-muted);">
+      集計元: ${escapeHtml(regMeta?.label || '')}（${(regMeta?.totalBattles || 0).toLocaleString()}戦 / 毎月自動更新）
     </div>
   `;
 
-  // Wire left-pane quick tap listeners
   document.getElementById('btn-swap-active-opp')?.addEventListener('click', () => {
     openPokemonPicker('opp', state.oppIdx);
   });
@@ -775,7 +724,6 @@ function renderRightCalcPane() {
     env: state.env,
   });
 
-  // Compute Effective Speeds
   const effEnvForSpe = {
     weather: res.effWeather || state.env.weather,
     terrain: res.effTerrain || state.env.terrain,
@@ -792,7 +740,6 @@ function renderRightCalcPane() {
     speCompareHtml = `<span class="spd-tie">⚖️ 同速 50%（自分 S${mySpeInfo.effSpe} ＝ 相手 S${oppSpeInfo.effSpe}）</span>`;
   }
 
-  // Remaining HP Bar percentages
   const guaranteedRemPct = Math.max(0, Math.min(100, (res.remMinHp / Math.max(1, res.defHp)) * 100));
   const maxRemPct = Math.max(0, Math.min(100, (res.remMaxHp / Math.max(1, res.defHp)) * 100));
   const rollSpanPct = Math.max(0, maxRemPct - guaranteedRemPct);
@@ -804,7 +751,7 @@ function renderRightCalcPane() {
       ? `${res.minDmg} 〜 ${res.maxDmg} ダメージ（${res.minPct}% 〜 ${res.maxPct}%）`
       : res.koText;
 
-  // Also update Mobile Sticky HUD simultaneously!
+  // Update Mobile Live HUD inside Unified Sticky Shell
   const mobSummary = document.getElementById('mob-dmg-summary');
   const mobKo = document.getElementById('mob-ko-pill');
   const mobHpGuar = document.getElementById('mob-hp-guar');
@@ -823,7 +770,6 @@ function renderRightCalcPane() {
     mobHpRoll.style.width = `${rollSpanPct}%`;
   }
 
-  // Simultaneous 6-Pokémon Quick Matrix on My Party Dock!
   const myDockHtml = state.myTeam
     .map((mFighter, idx) => {
       const mDex = state.dex.pokemon[mFighter.id];
@@ -850,26 +796,18 @@ function renderRightCalcPane() {
       let badgeClass = 'good';
       let shortTag = `${simRes.maxPct}%`;
       if (isDefMode) {
-        // Defending: OHKO is bad (red), 2HKO is warn (amber), 3HKO+ is good (green)
         badgeClass = simRes.koTier === 'ko-1' ? 'bad' : simRes.koTier === 'ko-2' ? 'warn' : 'good';
       } else {
-        // Attacking: OHKO is good (green), 2HKO is warn (amber), 3HKO+ is bad
         badgeClass = simRes.koTier === 'ko-1' ? 'good' : simRes.koTier === 'ko-2' ? 'warn' : 'bad';
       }
       if (simRes.kind === 'immune') {
         shortTag = '無効';
         badgeClass = isDefMode ? 'good' : 'bad';
-      } else if (simRes.koText.startsWith('確定1発')) {
-        shortTag = '確1';
-      } else if (simRes.koText.startsWith('乱数1発')) {
-        shortTag = '乱1';
-      } else if (simRes.koText.startsWith('確定2発')) {
-        shortTag = '確2';
-      } else if (simRes.koText.startsWith('乱数2発')) {
-        shortTag = '乱2';
-      } else if (simRes.koText.startsWith('確定3発')) {
-        shortTag = '確3';
-      }
+      } else if (simRes.koText.startsWith('確定1発')) shortTag = '確1';
+      else if (simRes.koText.startsWith('乱数1発')) shortTag = '乱1';
+      else if (simRes.koText.startsWith('確定2発')) shortTag = '確2';
+      else if (simRes.koText.startsWith('乱数2発')) shortTag = '乱2';
+      else if (simRes.koText.startsWith('確定3発')) shortTag = '確3';
 
       return `
         <button type="button" class="my-slot ${idx === state.myIdx ? 'active' : ''}" data-my-slot="${idx}" id="my-slot-${idx}">
@@ -881,7 +819,6 @@ function renderRightCalcPane() {
     })
     .join('');
 
-  // Quick 1-Tap Move Pills for current Attacker
   let quickMoveIds = [];
   if (isDefMode) {
     const oppSt = state.statMap.get(opp.id);
@@ -910,7 +847,6 @@ function renderRightCalcPane() {
     })
     .join('');
 
-  // All attacking moves select dropdown (for unusual coverage moves / Tera Blast)
   const allMovePool = buildMoveDropdownOptions(atkDex.id, moveId, attacker);
 
   const multBadge =
@@ -944,7 +880,7 @@ function renderRightCalcPane() {
         <div class="hp-gauge-roll" style="left:${guaranteedRemPct}%;width:${rollSpanPct}%;"></div>
       </div>
       <div class="hp-subrow">
-        <span>残HP: ${res.remMinHp} 〜 ${res.remMaxHp} / 実数値 H${res.defHp}${state.env.hazardPct > 0 ? ` (定数削り後 ${res.startHp})` : ''}</span>
+        <span>残HP: ${res.remMinHp} 〜 ${res.remMaxHp} / 実数値 H${res.defHp}${state.env.hazardPct > 0 ? ` (削り後 ${res.startHp})` : ''}</span>
         <span>${res.effWeather && res.effWeather !== 'none' ? `天候:${weatherJa(res.effWeather)} ` : ''}${res.effTerrain && res.effTerrain !== 'none' ? `場:${terrainJa(res.effTerrain)}` : ''}</span>
       </div>
       <div class="speed-strip">
@@ -954,8 +890,8 @@ function renderRightCalcPane() {
 
     <div class="my-dock-section">
       <div class="sec-head" style="margin:8px 0 5px;">
-        <h3 class="sec-title">🟦 自分のパーティ（${isDefMode ? '全員の被ダメ確定数を同時表示' : 'タップで攻撃役を切替'}）</h3>
-        <button type="button" class="mini-pill" id="btn-edit-my-team">✏️ マイPT登録・編集</button>
+        <h3 class="sec-title">🟦 自分のパーティ（${isDefMode ? '全員の被ダメ同時表示' : 'タップで攻撃役切替'}）</h3>
+        <button type="button" class="mini-pill" id="btn-edit-my-team">✏️ マイPT編集</button>
       </div>
       <div class="my-dock-grid">${myDockHtml}</div>
     </div>
@@ -1012,6 +948,9 @@ function terrainJa(t) {
 function buildMoveDropdownOptions(pokeId, currentMoveId, fighter = null) {
   const st = state.statMap.get(pokeId);
   const topSet = new Set((st?.moves || []).map(([m]) => m));
+  if (fighter?.moves) {
+    for (const m of fighter.moves) topSet.add(m);
+  }
   topSet.add('terablast');
   if (currentMoveId) topSet.add(currentMoveId);
 
@@ -1053,27 +992,23 @@ function renderFighterAdjustCard(side, fighter, pDex, isAttacker) {
     )
     .join('');
 
-  // Tera select options
   const teraOpts = [
     `<option value="none" ${fighter.tera === 'none' ? 'selected' : ''}>テラスなし</option>`,
     ...ALL_TYPES.map((t) => `<option value="${t}" ${fighter.tera === t ? 'selected' : ''}>テラス: ${TYPE_JA[t]}</option>`),
   ].join('');
 
-  // Item select options (Pokémon's statistical items + common competitive items)
   const itemPool = new Set(['none', fighter.item, ...(st?.items || []).map(([i]) => i), ...COMMON_COMP_ITEMS]);
   const itemOpts = [...itemPool]
     .filter(Boolean)
     .map((it) => `<option value="${it}" ${fighter.item === it ? 'selected' : ''}>${escapeHtml(itemJa(it))}</option>`)
     .join('');
 
-  // Ability select options
   const abilPool = new Set([fighter.ability, ...(pDex.abilities || []), ...((st?.abilities || []).map(([a]) => a))]);
   const abilOpts = [...abilPool]
     .filter(Boolean)
     .map((ab) => `<option value="${ab}" ${fighter.ability === ab ? 'selected' : ''}>${escapeHtml(abilityJa(ab))}</option>`)
     .join('');
 
-  // Determine relevant rank stage index: if attacker -> Atk(1) or SpA(3); if defender -> Def(2) or SpD(4)
   const activeMoveId = state.direction === 'def' ? state.activeOppMove : state.activeMyMove;
   const activeMove = state.dex.moves[activeMoveId];
   const isPhysMove = activeMove?.cat === 'P';
@@ -1081,10 +1016,12 @@ function renderFighterAdjustCard(side, fighter, pDex, isAttacker) {
   const relLabel = STAT_KEYS[relStatIdx];
   const curRank = fighter.ranks?.[relStatIdx] || 0;
 
-  const rankSteps = [-2, -1, 0, 1, 2].map((rk) => {
-    const lbl = rk > 0 ? `+${rk}` : `${rk}`;
-    return `<button type="button" class="rk-btn ${curRank === rk ? 'active' : ''}" data-rank-${side}="${relStatIdx}:${rk}">${lbl}</button>`;
-  }).join('');
+  const rankSteps = [-2, -1, 0, 1, 2]
+    .map((rk) => {
+      const lbl = rk > 0 ? `+${rk}` : `${rk}`;
+      return `<button type="button" class="rk-btn ${curRank === rk ? 'active' : ''}" data-rank-${side}="${relStatIdx}:${rk}">${lbl}</button>`;
+    })
+    .join('');
 
   return `
     <div class="fighter-card">
@@ -1110,9 +1047,9 @@ function renderFighterAdjustCard(side, fighter, pDex, isAttacker) {
         <span>${relLabel}ランク</span>
         <div class="rank-stepper">${rankSteps}</div>
       </div>
-      <div style="margin-top:6px;display:flex;justify-content:space-between;align-items:center;gap:4px;flex-wrap:wrap;">
-        <span style="font-size:0.69rem;color:var(--ink-muted);font-weight:700;">実数値 ${stats.join('-')}</span>
-        <div style="display:flex;gap:3px;">
+      <div style="margin-top:7px;display:flex;justify-content:space-between;align-items:center;gap:6px;flex-wrap:wrap;">
+        <span style="font-size:0.7rem;color:var(--ink-muted);font-weight:700;">実数値 ${stats.join('-')}</span>
+        <div style="display:flex;gap:4px;">
           <button type="button" class="mini-pill ${fighter.burned ? 'active' : ''}" data-burn-${side}>火傷</button>
           <button type="button" class="mini-pill ${fighter.paralyzed ? 'active' : ''}" data-para-${side}>麻痺</button>
           <button type="button" class="mini-pill ${fighter.tailwind ? 'active' : ''}" data-tw-${side}>追風</button>
@@ -1145,12 +1082,12 @@ function renderEvFineTuneBlock(side, fighter, pDex) {
   ).join('');
 
   return `
-    <div style="padding:6px 4px;">
-      <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px;font-size:0.74rem;font-weight:800;">
+    <div style="padding:6px 4px;min-width:0;">
+      <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px;font-size:0.74rem;font-weight:800;flex-wrap:wrap;gap:4px;">
         <span>${side === 'opp' ? '🟥 相手' : '🟦 自分'} (${escapeHtml(pDex.ja)})</span>
         <span style="color:${totalEv > 510 ? 'var(--accent-red)' : 'var(--ink-muted)'};">合計 ${totalEv}/508</span>
       </div>
-      <select class="ctrl-select" style="width:100%;margin-bottom:6px;" data-nature-${side}>${natOpts}</select>
+      <select class="ctrl-select" style="margin-bottom:6px;" data-nature-${side}>${natOpts}</select>
       <div class="ev-table">${lines}</div>
     </div>
   `;
@@ -1175,9 +1112,7 @@ function wireRightPaneEvents(container, opp, my, isDefMode) {
     });
   });
 
-  document.getElementById('btn-edit-my-team')?.addEventListener('click', () => {
-    openMyTeamModal();
-  });
+  document.getElementById('btn-edit-my-team')?.addEventListener('click', openMyTeamModal);
 
   container.querySelectorAll('[data-quick-calc-move]').forEach((btn) => {
     btn.addEventListener('click', () => {
@@ -1228,7 +1163,6 @@ function wireRightPaneEvents(container, opp, my, isDefMode) {
     });
   });
 
-  // Fighter adjustments for both 'opp' and 'my'
   for (const [side, fighter, saveFn] of [
     ['opp', opp, saveOppTeam],
     ['my', my, saveMyTeam],
@@ -1312,7 +1246,7 @@ function wireRightPaneEvents(container, opp, my, isDefMode) {
 }
 
 /* ==========================================================================
-   Fast Pokémon Search & Top-Meta 1-Tap Picker Modal
+   Complete All-1025 Pokémon Search & Progressive Infinite Scroll Picker
    ========================================================================== */
 
 function normalizeSearchQuery(q) {
@@ -1329,67 +1263,91 @@ function openPokemonPicker(target, slotIndex) {
   const input = document.getElementById('picker-search-input');
   if (!modal || !input) return;
 
-  title.textContent =
-    target === 'opp'
-      ? `相手の枠 ${slotIndex + 1} を選択（使用率順 / ひらがな・略称対応）`
-      : `自分の枠 ${slotIndex + 1} のポケモンを選択`;
+  if (target === 'opp' || target === 'scan-slot') {
+    title.textContent = `相手の枠 ${slotIndex + 1} を選択（全国図鑑No.1〜1025 全対応）`;
+  } else {
+    title.textContent = `自分の枠 ${slotIndex + 1} のポケモンを選択`;
+  }
 
   modal.hidden = false;
   input.value = '';
-  renderPickerResults('');
+  updatePickerList('');
   setTimeout(() => input.focus(), 30);
 }
 
-function renderPickerResults(query) {
-  const grid = document.getElementById('picker-grid');
-  if (!grid) return;
-
+function updatePickerList(query) {
   const q = normalizeSearchQuery(query);
-  let listIds = [];
+  const isNumeric = /^\d+$/.test(q);
 
-  if (!q) {
-    // Show top 60 ranked Pokémon in current regulation
-    listIds = state.topOrderIds.slice(0, 60);
+  let baseIds;
+  if (state.pickerSortMode === 'dex') {
+    baseIds = state.allDexOrderedIds;
   } else {
-    const rankMap = new Map(state.topOrderIds.map((id, i) => [id, i]));
-    listIds = Object.values(state.dex.pokemon)
-      .filter((p) => {
-        if (p.hira.includes(q) || p.ja.toLowerCase().includes(q) || p.en.toLowerCase().includes(q) || p.id.includes(q)) {
-          return true;
-        }
-        return (p.aliases || []).some((al) => normalizeSearchQuery(al).includes(q));
-      })
-      .sort((a, b) => (rankMap.get(a.id) ?? 9999) - (rankMap.get(b.id) ?? 9999))
-      .slice(0, 60)
-      .map((p) => p.id);
+    // Usage rank first, followed by remaining National Dex Pokémon so all 1,291 are always reachable!
+    const rankedSet = new Set(state.topOrderIds);
+    baseIds = [...state.topOrderIds, ...state.allDexOrderedIds.filter((id) => !rankedSet.has(id))];
   }
 
-  if (!listIds.length) {
-    grid.innerHTML = `<p style="grid-column:1/-1;text-align:center;color:var(--ink-muted);padding:18px;">該当するポケモンが見つかりません</p>`;
+  if (!q) {
+    state.pickerFilteredIds = baseIds;
+  } else {
+    state.pickerFilteredIds = baseIds.filter((id) => {
+      const p = state.dex.pokemon[id];
+      if (!p) return false;
+      if (isNumeric && String(p.num).startsWith(q)) return true;
+      if (p.hira.includes(q) || p.ja.toLowerCase().includes(q) || p.en.toLowerCase().includes(q) || p.id.includes(q)) {
+        return true;
+      }
+      return (p.aliases || []).some((al) => normalizeSearchQuery(al).includes(q));
+    });
+  }
+
+  const countLbl = document.getElementById('picker-count-label');
+  if (countLbl) {
+    countLbl.textContent = `該当 ${state.pickerFilteredIds.length.toLocaleString()} 種（全1025種＋フォルム）`;
+  }
+
+  const grid = document.getElementById('picker-grid');
+  if (!grid) return;
+  grid.innerHTML = '';
+  grid.scrollTop = 0;
+  state.pickerRenderedCount = 0;
+
+  if (!state.pickerFilteredIds.length) {
+    grid.innerHTML = `<p style="grid-column:1/-1;text-align:center;color:var(--ink-muted);padding:18px;font-weight:700;">該当するポケモンが見つかりません</p>`;
     return;
   }
 
-  grid.innerHTML = listIds
-    .map((id) => {
-      const p = state.dex.pokemon[id];
-      const st = state.statMap.get(id);
-      const rankInfo = st ? `#${st.rank} (${st.usage}%)` : `図鑑No.${p.num}`;
-      return `
-        <button type="button" class="picker-item" data-pick-poke="${id}">
-          <img src="${spriteUrl(p)}" alt="${escapeHtml(p.ja)}" loading="lazy" />
-          <span class="picker-item-name">${escapeHtml(p.ja)}</span>
-          <span class="picker-item-rank">${escapeHtml(rankInfo)}</span>
-        </button>
-      `;
-    })
-    .join('');
+  appendMorePickerItems(120);
+}
 
-  grid.querySelectorAll('[data-pick-poke]').forEach((btn) => {
-    btn.addEventListener('click', () => {
-      const pickedId = btn.getAttribute('data-pick-poke');
-      onPokemonPicked(pickedId);
-    });
-  });
+function appendMorePickerItems(batchSize = 120) {
+  const grid = document.getElementById('picker-grid');
+  if (!grid) return;
+  const start = state.pickerRenderedCount;
+  if (start >= state.pickerFilteredIds.length) return;
+
+  const slice = state.pickerFilteredIds.slice(start, start + batchSize);
+  state.pickerRenderedCount += slice.length;
+
+  const frag = document.createDocumentFragment();
+  for (const id of slice) {
+    const p = state.dex.pokemon[id];
+    const st = state.statMap.get(id);
+    const rankInfo = st ? `#${st.rank} (${st.usage}%)` : `No.${p.num}`;
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'picker-item';
+    btn.setAttribute('data-pick-poke', id);
+    btn.innerHTML = `
+      <img src="${spriteUrl(p)}" alt="${escapeHtml(p.ja)}" loading="lazy" />
+      <span class="picker-item-name">${escapeHtml(p.ja)}</span>
+      <span class="picker-item-rank">${escapeHtml(rankInfo)}</span>
+    `;
+    btn.addEventListener('click', () => onPokemonPicked(id));
+    frag.appendChild(btn);
+  }
+  grid.appendChild(frag);
 }
 
 function onPokemonPicked(pokeId) {
@@ -1404,6 +1362,16 @@ function onPokemonPicked(pokeId) {
     saveOppTeam();
     document.getElementById('modal-picker').hidden = true;
     renderAll();
+  } else if (ctx.target === 'scan-slot') {
+    if (state.scanSession?.slots?.[ctx.slotIndex]) {
+      const sl = state.scanSession.slots[ctx.slotIndex];
+      sl.pickedId = pokeId;
+      if (!sl.candidates.includes(pokeId)) sl.candidates.unshift(pokeId);
+      state.scanSession.ocrOverrides.set(ctx.slotIndex, pokeId);
+      applyScannedSlotsToOpponentTeam();
+      renderScanSlotsList();
+    }
+    document.getElementById('modal-picker').hidden = true;
   } else if (ctx.target === 'my-edit') {
     state.myTeam[ctx.slotIndex] = createFighterFromStats(pokeId);
     state.editingMySlot = ctx.slotIndex;
@@ -1416,7 +1384,7 @@ function onPokemonPicked(pokeId) {
 }
 
 /* ==========================================================================
-   Photo Capture & Gemini Vision Opponent Team Scanner
+   API-Key-Free Instant Photo Scanner (Visual Sprite Matching + Local Japanese OCR)
    ========================================================================== */
 
 async function handleIncomingPhotoFile(file) {
@@ -1425,103 +1393,221 @@ async function handleIncomingPhotoFile(file) {
     return;
   }
 
-  const scanModal = document.getElementById('modal-camera');
+  const workspace = document.getElementById('scanner-workspace');
   const statusBox = document.getElementById('scan-status-box');
-  const previewImg = document.getElementById('scan-preview-img');
+  workspace.hidden = false;
+  if (statusBox) statusBox.textContent = '📸 画像を読み込んで6枠を自動解析しています...';
 
   try {
-    if (statusBox) statusBox.textContent = '📸 画像を高速圧縮しています...';
-    const prepared = await preparePhotoForScan(file);
+    const [prepared, sigs] = await Promise.all([
+      preparePhotoCanvas(file),
+      loadSpriteSignatures(),
+    ]);
 
-    if (previewImg) {
-      previewImg.src = prepared.visionDataUrl;
-      previewImg.hidden = false;
-    }
-
-    state.currentPhoto = {
+    const preset = LAYOUT_PRESETS[prepared.initialPreset] || LAYOUT_PRESETS['sv-preview'];
+    state.scanSession = {
+      canvas: prepared.canvas,
       visionDataUrl: prepared.visionDataUrl,
       thumbDataUrl: prepared.thumbDataUrl,
-      statusText: '写真を記録しました',
+      presetKey: preset.key,
+      region: { ...preset },
+      sigs,
+      slots: [],
+      ocrOverrides: new Map(),
     };
-    renderPhotoStrip();
 
-    const apiKey = getSavedApiKey();
-    if (!apiKey) {
-      state.currentPhoto.statusText = '写真プレビュー中（AI自動読取を使うには右上の🔑AIキー設定、または枠タップで手動選択）';
-      renderPhotoStrip();
-      if (statusBox) {
-        statusBox.innerHTML = `
-          <div style="margin-top:8px;padding:10px;border-radius:8px;background:var(--accent-amber-soft);font-weight:700;font-size:0.82rem;">
-            📷 写真を画面上部に固定しました！<br/>
-            Gemini APIキー（無料枠利用可）を登録すると、写真から相手6体を1秒で自動入力できます。
-            <div style="margin-top:8px;display:flex;gap:8px;justify-content:center;flex-wrap:wrap;">
-              <button type="button" class="btn-primary" id="btn-prompt-apikey">🔑 APIキーを設定して自動読取</button>
-              <button type="button" class="btn-secondary" id="btn-manual-with-photo">👆 写真を見ながら手動で選ぶ</button>
-            </div>
-          </div>
-        `;
-        document.getElementById('btn-prompt-apikey')?.addEventListener('click', () => {
-          scanModal.hidden = true;
-          openApiModal(prepared);
-        });
-        document.getElementById('btn-manual-with-photo')?.addEventListener('click', () => {
-          scanModal.hidden = true;
-          state.oppTeam = [null, null, null, null, null, null];
-          state.oppIdx = 0;
-          renderAll();
-          openPokemonPicker('opp', 0);
-        });
-      }
-      return;
+    syncScanControlsFromRegion();
+    executeVisualMatchPass();
+
+    if (statusBox) {
+      statusBox.textContent = '✅ アイコン画像から6体を自動セットしました！（日本語テキストも並列スキャン中... / 候補タップで即変更可）';
     }
 
-    if (statusBox) statusBox.textContent = '🤖 Gemini AIで相手の6体を解析中...（約1〜2秒）';
-    state.currentPhoto.statusText = '🤖 AIで相手編成を解析中...';
-    renderPhotoStrip();
-
-    const { ids, usedModel } = await recognizeTeamFromPhoto({
-      apiKey,
-      preferredModel: getSavedModel(),
-      base64Data: prepared.base64Data,
-      mimeType: prepared.mimeType,
-      dexPokemon: state.dex.pokemon,
-      topOrderIds: state.topOrderIds,
-    });
-
-    if (!ids.length) {
-      throw new Error('画像からポケモンを特定できませんでした。画面全体が写るように撮影するか手動で選択してください。');
-    }
-
-    const nextOpp = [null, null, null, null, null, null];
-    ids.slice(0, 6).forEach((pid, i) => {
-      nextOpp[i] = createFighterFromStats(pid);
-    });
-    state.oppTeam = nextOpp;
-    state.oppIdx = 0;
-    state.activeOppMove = '';
-    syncDefaultMoves();
-    saveOppTeam();
-
-    const namesJa = ids.map((id) => state.dex.pokemon[id]?.ja || id).join(' / ');
-    state.currentPhoto.statusText = `✅ AI読取完了 (${ids.length}体): ${namesJa}`;
-    recordCurrentOpponentToHistory(`写真AI読取 (${usedModel})`, prepared.thumbDataUrl);
-
-    if (statusBox) statusBox.textContent = `✅ 読取完了！ ${namesJa}`;
-    showToast(`相手編成 (${ids.length}体) を記録しました！`);
-    renderAll();
-
-    setTimeout(() => {
-      if (scanModal) scanModal.hidden = true;
-    }, 650);
+    // Run progressive local Japanese OCR in parallel (no API key!)
+    detectPokemonNamesViaLocalOcr(prepared.canvas, state.dex.pokemon, state.rankMap)
+      .then((ocrHits) => {
+        if (!state.scanSession || state.scanSession.canvas !== prepared.canvas) return;
+        if (ocrHits.length >= 1) {
+          ocrHits.slice(0, 6).forEach((hit, idx) => {
+            state.scanSession.ocrOverrides.set(idx, hit.id);
+            if (state.scanSession.slots[idx]) {
+              state.scanSession.slots[idx].pickedId = hit.id;
+              if (!state.scanSession.slots[idx].candidates.includes(hit.id)) {
+                state.scanSession.slots[idx].candidates.unshift(hit.id);
+              }
+            }
+          });
+          applyScannedSlotsToOpponentTeam();
+          renderScanSlotsList();
+          if (statusBox) {
+            statusBox.textContent = `✨ 画像＋文字認識で ${ocrHits.length}体の名前テキストを検出し自動反映しました！`;
+          }
+        } else if (statusBox) {
+          statusBox.textContent = '✅ アイコン特徴から6体を自動判定しました（緑の枠がずれている場合は配置ボタンで即調整できます）';
+        }
+      })
+      .catch(() => {
+        if (statusBox) {
+          statusBox.textContent = '✅ アイコン特徴から6体を自動判定しました（候補タップで即修正できます）';
+        }
+      });
   } catch (err) {
-    const msg = err?.message || '画像認識中にエラーが発生しました';
-    if (statusBox) statusBox.textContent = `⚠️ ${msg}`;
-    if (state.currentPhoto) {
-      state.currentPhoto.statusText = `⚠️ ${msg}（枠タップで手動修正できます）`;
-      renderPhotoStrip();
-    }
-    showToast(msg);
+    if (statusBox) statusBox.textContent = `⚠️ ${err.message || '画像の解析に失敗しました'}`;
+    showToast(err.message || '画像の解析に失敗しました');
   }
+}
+
+function syncScanControlsFromRegion() {
+  if (!state.scanSession) return;
+  const reg = state.scanSession.region;
+  document.querySelectorAll('[data-scan-preset]').forEach((btn) => {
+    btn.classList.toggle('active', btn.getAttribute('data-scan-preset') === state.scanSession.presetKey);
+  });
+  const slX = document.getElementById('scan-sl-x');
+  const slY = document.getElementById('scan-sl-y');
+  const slW = document.getElementById('scan-sl-w');
+  const slH = document.getElementById('scan-sl-h');
+  if (slX) slX.value = Math.round(reg.x * 100);
+  if (slY) slY.value = Math.round(reg.y * 100);
+  if (slW) slW.value = Math.round(reg.w * 100);
+  if (slH) slH.value = Math.round(reg.h * 100);
+}
+
+function executeVisualMatchPass() {
+  const sess = state.scanSession;
+  if (!sess) return;
+
+  const slots = matchSixSlotsVisually({
+    canvas: sess.canvas,
+    region: sess.region,
+    sigs: sess.sigs,
+    dexPokemon: state.dex.pokemon,
+    rankMap: state.rankMap,
+  });
+
+  // Preserve any manual / OCR overrides unless framing changed manually
+  for (const [idx, overrideId] of sess.ocrOverrides.entries()) {
+    if (slots[idx]) {
+      slots[idx].pickedId = overrideId;
+      if (!slots[idx].candidates.includes(overrideId)) {
+        slots[idx].candidates.unshift(overrideId);
+      }
+    }
+  }
+
+  sess.slots = slots;
+  drawScanOverlayCanvas();
+  renderScanSlotsList();
+  applyScannedSlotsToOpponentTeam();
+}
+
+function drawScanOverlayCanvas() {
+  const sess = state.scanSession;
+  const outCanvas = document.getElementById('scan-overlay-canvas');
+  if (!sess || !outCanvas) return;
+
+  outCanvas.width = sess.canvas.width;
+  outCanvas.height = sess.canvas.height;
+  const ctx = outCanvas.getContext('2d');
+  ctx.drawImage(sess.canvas, 0, 0);
+
+  const boxes = computeSlotBoxes(sess.canvas.width, sess.canvas.height, sess.region);
+  const lineW = Math.max(3, Math.round(sess.canvas.width / 220));
+  const fontSz = Math.max(16, Math.round(sess.canvas.width / 34));
+
+  boxes.forEach((b, i) => {
+    ctx.strokeStyle = '#22c55e';
+    ctx.lineWidth = lineW;
+    ctx.strokeRect(b.x, b.y, b.w, b.h);
+
+    ctx.fillStyle = 'rgba(15, 23, 42, 0.85)';
+    ctx.fillRect(b.x, b.y, fontSz * 1.4, fontSz * 1.25);
+    ctx.fillStyle = '#4ade80';
+    ctx.font = `900 ${fontSz}px sans-serif`;
+    ctx.fillText(String(i + 1), b.x + fontSz * 0.35, b.y + fontSz * 0.98);
+  });
+}
+
+function renderScanSlotsList() {
+  const listEl = document.getElementById('scan-slots-list');
+  const sess = state.scanSession;
+  if (!listEl || !sess) return;
+
+  listEl.innerHTML = sess.slots
+    .map((sl, idx) => {
+      const picked = state.dex.pokemon[sl.pickedId];
+      const candsHtml = sl.candidates
+        .slice(0, 4)
+        .map((cid) => {
+          const cp = state.dex.pokemon[cid];
+          if (!cp) return '';
+          const act = cid === sl.pickedId;
+          return `
+            <button type="button" class="cand-btn ${act ? 'active' : ''}" data-scan-cand="${idx}:${cid}" title="${escapeHtml(cp.ja)}">
+              <img src="${spriteUrl(cp)}" alt="${escapeHtml(cp.ja)}" />
+              <span>${escapeHtml(cp.ja.replace(/\(.*\)/, '').slice(0, 5))}</span>
+            </button>
+          `;
+        })
+        .join('');
+
+      return `
+        <div class="scan-slot-row">
+          <img class="scan-crop-img" src="${sl.cropUrl}" alt="枠${idx + 1}切抜" />
+          <div class="scan-picked-box">
+            <img src="${spriteUrl(picked)}" alt="${escapeHtml(picked?.ja || '')}" />
+            <span class="scan-picked-name">${idx + 1}. ${escapeHtml(picked?.ja || '-')}</span>
+          </div>
+          <div class="scan-cands-wrap">
+            ${candsHtml}
+            <button type="button" class="cand-btn" data-scan-search="${idx}" title="全1025種から検索">🔍他</button>
+          </div>
+        </div>
+      `;
+    })
+    .join('');
+
+  listEl.querySelectorAll('[data-scan-cand]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const [sIdxStr, cid] = btn.getAttribute('data-scan-cand').split(':');
+      const sIdx = Number(sIdxStr);
+      sess.slots[sIdx].pickedId = cid;
+      sess.ocrOverrides.set(sIdx, cid);
+      applyScannedSlotsToOpponentTeam();
+      renderScanSlotsList();
+    });
+  });
+
+  listEl.querySelectorAll('[data-scan-search]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const sIdx = Number(btn.getAttribute('data-scan-search'));
+      openPokemonPicker('scan-slot', sIdx);
+    });
+  });
+}
+
+function applyScannedSlotsToOpponentTeam() {
+  const sess = state.scanSession;
+  if (!sess) return;
+  const nextOpp = [null, null, null, null, null, null];
+  sess.slots.slice(0, 6).forEach((sl, i) => {
+    if (state.dex.pokemon[sl.pickedId]) {
+      nextOpp[i] = createFighterFromStats(sl.pickedId);
+    }
+  });
+  state.oppTeam = nextOpp;
+  state.oppIdx = 0;
+  state.activeOppMove = '';
+  syncDefaultMoves();
+  saveOppTeam();
+
+  const names = sess.slots.map((s) => state.dex.pokemon[s.pickedId]?.ja || '').filter(Boolean).join(' / ');
+  state.currentPhoto = {
+    visionDataUrl: sess.visionDataUrl,
+    thumbDataUrl: sess.thumbDataUrl,
+    statusText: `📷 読取編成: ${names}`,
+  };
+  renderAll();
 }
 
 /* ==========================================================================
@@ -1557,11 +1643,10 @@ function renderMyTeamEditor() {
   const st = state.statMap.get(cur.id);
   const stats = computeStatsLv50(pDex.bs, cur.evs, cur.ivs, cur.nature, pDex.id);
 
-  // Move selectors for 4 slots
   const moveSelects = [0, 1, 2, 3]
     .map((mIdx) => {
       const curM = cur.moves?.[mIdx] || '';
-      const opts = buildMoveDropdownOptions(cur.id, curM);
+      const opts = buildMoveDropdownOptions(cur.id, curM, cur);
       return `
         <select class="ctrl-select" data-myedit-move="${mIdx}">
           <option value="">-- 技${mIdx + 1} --</option>
@@ -1602,25 +1687,25 @@ function renderMyTeamEditor() {
       </div>
 
       <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(160px,1fr));gap:8px;margin-bottom:10px;">
-        <label style="font-size:0.75rem;font-weight:700;">性格<select class="ctrl-select" style="width:100%;margin-top:3px;" id="myedit-nature">${natOpts}</select></label>
-        <label style="font-size:0.75rem;font-weight:700;">持ち物<select class="ctrl-select" style="width:100%;margin-top:3px;" id="myedit-item">${itemOpts}</select></label>
-        <label style="font-size:0.75rem;font-weight:700;">特性<select class="ctrl-select" style="width:100%;margin-top:3px;" id="myedit-abil">${abilOpts}</select></label>
+        <label style="font-size:0.75rem;font-weight:700;">性格<select class="ctrl-select" style="margin-top:3px;" id="myedit-nature">${natOpts}</select></label>
+        <label style="font-size:0.75rem;font-weight:700;">持ち物<select class="ctrl-select" style="margin-top:3px;" id="myedit-item">${itemOpts}</select></label>
+        <label style="font-size:0.75rem;font-weight:700;">特性<select class="ctrl-select" style="margin-top:3px;" id="myedit-abil">${abilOpts}</select></label>
       </div>
 
       <div style="font-size:0.76rem;font-weight:800;margin-bottom:5px;">努力値（H / A / B / C / D / S）</div>
-      <div style="display:grid;grid-template-columns:repeat(6,1fr);gap:5px;margin-bottom:10px;">
+      <div style="display:grid;grid-template-columns:repeat(6,minmax(0,1fr));gap:5px;margin-bottom:10px;">
         ${STAT_KEYS.map(
           (sk, i) => `
           <label style="font-size:0.71rem;font-weight:800;text-align:center;">
             ${sk}
-            <input type="number" class="ctrl-input" style="width:100%;text-align:center;padding:0 2px;" min="0" max="252" step="4" value="${cur.evs[i]}" data-myedit-ev="${i}" />
+            <input type="number" class="ctrl-input" style="text-align:center;padding:0 2px;" min="0" max="252" step="4" value="${cur.evs[i]}" data-myedit-ev="${i}" />
           </label>
         `
         ).join('')}
       </div>
 
       <div style="font-size:0.76rem;font-weight:800;margin-bottom:5px;">覚えている4つの技（与ダメ計算でワンタップ選択可能）</div>
-      <div style="display:grid;grid-template-columns:1fr 1fr;gap:6px;">
+      <div style="display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:6px;">
         ${moveSelects}
       </div>
     </div>
@@ -1682,7 +1767,7 @@ function renderMyTeamEditor() {
 }
 
 /* ==========================================================================
-   Battle History Modal (Recorded Opponent Teams + Photo Thumbnails)
+   Battle History Modal
    ========================================================================== */
 
 function openHistoryModal() {
@@ -1697,7 +1782,7 @@ function renderHistoryList() {
   if (!listEl) return;
 
   if (!state.history.length) {
-    listEl.innerHTML = `<p style="text-align:center;color:var(--ink-muted);padding:20px;font-weight:700;">まだ記録された相手編成はありません。「📷 写真で編成記録」または「💾 現在の編成を記録」で保存されます。</p>`;
+    listEl.innerHTML = `<p style="text-align:center;color:var(--ink-muted);padding:20px;font-weight:700;">まだ記録された相手編成はありません。「📷 写真で編成記録」または「💾 記録」で保存されます。</p>`;
     return;
   }
 
@@ -1716,7 +1801,7 @@ function renderHistoryList() {
         })
         .join('');
       const thumbImg = item.thumb
-        ? `<img src="${item.thumb}" alt="撮影サムネイル" style="width:56px;height:34px;object-fit:cover;border-radius:4px;border:1px solid var(--border-strong);" />`
+        ? `<img src="${item.thumb}" alt="撮影サムネイル" style="width:54px;height:34px;object-fit:cover;border-radius:4px;border:1px solid var(--border-strong);" />`
         : '';
 
       return `
@@ -1725,11 +1810,11 @@ function renderHistoryList() {
             ${thumbImg}
             <div class="history-sprites">${sprites}</div>
             <div style="font-size:0.73rem;color:var(--ink-muted);font-weight:700;">
-              <div>${escapeHtml(dateStr)} ・ ${escapeHtml(item.source || '')}</div>
+              ${escapeHtml(dateStr)} ・ ${escapeHtml(item.source || '')}
             </div>
           </div>
           <div style="display:flex;gap:6px;">
-            <button type="button" class="hdr-btn" data-load-history="${idx}">📂 読み込む</button>
+            <button type="button" class="hdr-btn" data-load-history="${idx}">📂 読込</button>
             <button type="button" class="hdr-btn" data-del-history="${idx}">🗑️</button>
           </div>
         </div>
@@ -1774,54 +1859,49 @@ function renderHistoryList() {
 }
 
 /* ==========================================================================
-   Gemini API Key Settings Modal
-   ========================================================================== */
-
-let pendingPhotoForRetry = null;
-
-function openApiModal(photoToRetry = null) {
-  pendingPhotoForRetry = photoToRetry;
-  const modal = document.getElementById('modal-api');
-  const keyInput = document.getElementById('api-key-input');
-  const modelSelect = document.getElementById('api-model-select');
-  if (!modal) return;
-  keyInput.value = getSavedApiKey();
-  modelSelect.value = getSavedModel();
-  modal.hidden = false;
-}
-
-/* ==========================================================================
    Initialization & Global Event Wiring
    ========================================================================== */
 
 async function init() {
-  // Apply saved theme
   const savedTheme = localStorage.getItem(STORAGE_THEME);
   if (savedTheme === 'dark') {
     document.documentElement.setAttribute('data-theme', 'dark');
   }
 
+  // Keep desktop sticky calc-pane dynamically offset below sticky-top-shell so they never collide
+  const shellEl = document.getElementById('sticky-top-shell');
+  if (shellEl && window.ResizeObserver) {
+    const ro = new ResizeObserver(() => {
+      document.documentElement.style.setProperty('--sticky-shell-h', `${shellEl.offsetHeight}px`);
+    });
+    ro.observe(shellEl);
+  }
+
   try {
-    const [dexRes, regiRes] = await Promise.all([
+    const [dexRes, statsRes] = await Promise.all([
       fetch('./data/dex.json'),
-      fetch('./data/stats-regi.json'),
+      fetch('./data/stats-latest.json'),
     ]);
     state.dex = await dexRes.json();
-    state.statsByReg.regi = await regiRes.json();
-    await loadRegulationStats('regi');
+    state.latestStats = await statsRes.json();
 
-    // Populate Regulation Selector
-    const regSel = document.getElementById('reg-select');
-    if (regSel && state.dex.regulations?.length) {
-      regSel.innerHTML = state.dex.regulations
-        .map((r) => `<option value="${r.key}">${escapeHtml(r.label)}</option>`)
-        .join('');
-      regSel.addEventListener('change', async (e) => {
-        await loadRegulationStats(e.target.value);
-        syncDefaultMoves();
-        renderAll();
-        showToast(`${e.target.options[e.target.selectedIndex].text} に切り替えました`);
-      });
+    state.statMap = new Map();
+    state.rankMap = new Map();
+    state.topOrderIds = [];
+    for (const p of state.latestStats.pokemon) {
+      state.statMap.set(p.id, p);
+      state.rankMap.set(p.id, p.rank);
+      state.topOrderIds.push(p.id);
+    }
+
+    // National Dex sorted order (#1 .. #1025)
+    state.allDexOrderedIds = Object.values(state.dex.pokemon)
+      .sort((a, b) => (a.num !== b.num ? a.num - b.num : a.ja.localeCompare(b.ja, 'ja')))
+      .map((p) => p.id);
+
+    const regBadge = document.getElementById('reg-badge');
+    if (regBadge && state.dex.regulation) {
+      regBadge.textContent = `${state.dex.regulation.label}`;
     }
 
     loadPersistedTeams();
@@ -1835,22 +1915,13 @@ async function init() {
 }
 
 function wireGlobalControls() {
-  // Opponent 6-slot clicks
   document.getElementById('opp-slots')?.addEventListener('click', (e) => {
-    const changeBtn = e.target.closest('[data-opp-change]');
-    if (changeBtn) {
-      e.stopPropagation();
-      const idx = Number(changeBtn.getAttribute('data-opp-change'));
-      openPokemonPicker('opp', idx);
-      return;
-    }
     const slotEl = e.target.closest('[data-opp-slot]');
     if (!slotEl) return;
     const idx = Number(slotEl.getAttribute('data-opp-slot'));
     if (!state.oppTeam[idx]) {
       openPokemonPicker('opp', idx);
     } else if (state.oppIdx === idx) {
-      // Second tap on active slot opens quick swap picker
       openPokemonPicker('opp', idx);
     } else {
       state.oppIdx = idx;
@@ -1860,12 +1931,51 @@ function wireGlobalControls() {
     }
   });
 
-  // Camera & Quick Search buttons
   document.getElementById('btn-open-camera')?.addEventListener('click', () => {
-    document.getElementById('scan-status-box').textContent = 'Switchの選出画面・パーティ画面を撮影または選択してください（Ctrl+V貼り付けも可）';
-    document.getElementById('scan-preview-img').hidden = true;
     document.getElementById('modal-camera').hidden = false;
   });
+
+  document.getElementById('btn-reopen-scanner')?.addEventListener('click', () => {
+    document.getElementById('modal-camera').hidden = false;
+  });
+  document.getElementById('photo-thumb')?.addEventListener('click', () => {
+    document.getElementById('modal-camera').hidden = false;
+  });
+
+  document.getElementById('btn-confirm-scan')?.addEventListener('click', () => {
+    recordCurrentOpponentToHistory('写真スキャン記録', state.scanSession?.thumbDataUrl || null);
+    document.getElementById('modal-camera').hidden = true;
+    showToast('相手編成6体を記録しました！');
+  });
+
+  // Scanner layout preset buttons & sliders
+  document.querySelectorAll('[data-scan-preset]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      if (!state.scanSession) return;
+      const key = btn.getAttribute('data-scan-preset');
+      const preset = LAYOUT_PRESETS[key];
+      if (!preset) return;
+      state.scanSession.presetKey = key;
+      state.scanSession.region = { ...preset };
+      state.scanSession.ocrOverrides.clear();
+      syncScanControlsFromRegion();
+      executeVisualMatchPass();
+    });
+  });
+
+  for (const [id, prop] of [
+    ['scan-sl-x', 'x'],
+    ['scan-sl-y', 'y'],
+    ['scan-sl-w', 'w'],
+    ['scan-sl-h', 'h'],
+  ]) {
+    document.getElementById(id)?.addEventListener('input', (e) => {
+      if (!state.scanSession) return;
+      state.scanSession.region[prop] = Number(e.target.value) / 100;
+      state.scanSession.ocrOverrides.clear();
+      executeVisualMatchPass();
+    });
+  }
 
   document.getElementById('btn-quick-search')?.addEventListener('click', () => {
     const emptyIdx = state.oppTeam.findIndex((x) => !x);
@@ -1886,20 +1996,11 @@ function wireGlobalControls() {
     openPokemonPicker('opp', 0);
   });
 
-  // Photo strip dismiss / zoom
   document.getElementById('btn-close-photo-strip')?.addEventListener('click', () => {
     state.currentPhoto = null;
     renderPhotoStrip();
   });
-  document.getElementById('photo-thumb')?.addEventListener('click', () => {
-    if (!state.currentPhoto) return;
-    const previewImg = document.getElementById('scan-preview-img');
-    previewImg.src = state.currentPhoto.visionDataUrl;
-    previewImg.hidden = false;
-    document.getElementById('modal-camera').hidden = false;
-  });
 
-  // File inputs for Camera & Gallery
   document.getElementById('input-camera-capture')?.addEventListener('change', (e) => {
     if (e.target.files?.[0]) handleIncomingPhotoFile(e.target.files[0]);
     e.target.value = '';
@@ -1909,11 +2010,52 @@ function wireGlobalControls() {
     e.target.value = '';
   });
 
-  // Drag & Drop on camera modal + Global Ctrl+V Paste
-  const dropZone = document.getElementById('camera-dropzone');
-  dropZone?.addEventListener('dragover', (e) => {
-    e.preventDefault();
+  document.getElementById('btn-sample-scan')?.addEventListener('click', async () => {
+    const statusBox = document.getElementById('scan-status-box');
+    document.getElementById('scanner-workspace').hidden = false;
+    if (statusBox) statusBox.textContent = '🧪 サンプル選出画面を生成して自動認識を実行中...';
+    const sampleIds = ['koraidon', 'calyrexshadow', 'tinglu', 'chienpao', 'urshifurapidstrike', 'dragonite'];
+    const c = document.createElement('canvas');
+    c.width = 1280;
+    c.height = 720;
+    const ctx = c.getContext('2d');
+    ctx.fillStyle = '#121c2e';
+    ctx.fillRect(0, 0, 1280, 720);
+    ctx.fillStyle = '#1c2c48';
+    ctx.fillRect(60, 90, 490, 560);
+    const rx = Math.round(0.60 * 1280);
+    const ry = Math.round(0.14 * 720);
+    const rw = Math.round(0.28 * 1280);
+    const rh = Math.round(0.78 * 720);
+    const cellH = rh / 6;
+
+    await Promise.all(
+      sampleIds.map(
+        (pid, i) =>
+          new Promise((resolve) => {
+            const p = state.dex.pokemon[pid];
+            const im = new Image();
+            im.crossOrigin = 'anonymous';
+            im.onload = () => {
+              const cy0 = Math.round(ry + i * cellH);
+              ctx.fillStyle = '#202e44';
+              ctx.fillRect(rx + 6, cy0 + 4, rw - 12, Math.round(cellH) - 8);
+              ctx.drawImage(im, rx + Math.round((rw - 84) / 2), cy0 + Math.round((cellH - 84) / 2), 84, 84);
+              resolve();
+            };
+            im.onerror = () => resolve();
+            im.src = spriteUrl(p);
+          })
+      )
+    );
+
+    c.toBlob((blob) => {
+      if (blob) handleIncomingPhotoFile(blob);
+    }, 'image/png');
   });
+
+  const dropZone = document.getElementById('camera-dropzone');
+  dropZone?.addEventListener('dragover', (e) => e.preventDefault());
   dropZone?.addEventListener('drop', (e) => {
     e.preventDefault();
     if (e.dataTransfer?.files?.[0]) handleIncomingPhotoFile(e.dataTransfer.files[0]);
@@ -1933,76 +2075,39 @@ function wireGlobalControls() {
     }
   });
 
-  // Picker search input
+  // Picker search & mode toggle & infinite scroll
   document.getElementById('picker-search-input')?.addEventListener('input', (e) => {
-    renderPickerResults(e.target.value);
+    updatePickerList(e.target.value);
   });
 
-  // Header buttons
+  document.getElementById('picker-mode-usage')?.addEventListener('click', () => {
+    state.pickerSortMode = 'usage';
+    document.getElementById('picker-mode-usage')?.classList.add('active');
+    document.getElementById('picker-mode-dex')?.classList.remove('active');
+    updatePickerList(document.getElementById('picker-search-input')?.value || '');
+  });
+
+  document.getElementById('picker-mode-dex')?.addEventListener('click', () => {
+    state.pickerSortMode = 'dex';
+    document.getElementById('picker-mode-dex')?.classList.add('active');
+    document.getElementById('picker-mode-usage')?.classList.remove('active');
+    updatePickerList(document.getElementById('picker-search-input')?.value || '');
+  });
+
+  document.getElementById('picker-grid')?.addEventListener('scroll', (e) => {
+    const el = e.target;
+    if (el.scrollTop + el.clientHeight >= el.scrollHeight - 160) {
+      appendMorePickerItems(120);
+    }
+  });
+
   document.getElementById('btn-open-history')?.addEventListener('click', openHistoryModal);
   document.getElementById('btn-save-in-history')?.addEventListener('click', () => {
-    recordCurrentOpponentToHistory('手動記録');
+    recordCurrentOpponentToHistory('編成記録');
     renderHistoryList();
     showToast('現在の相手6体を記録しました');
   });
 
-  document.getElementById('btn-open-api')?.addEventListener('click', () => openApiModal(null));
-  document.getElementById('btn-save-api')?.addEventListener('click', async () => {
-    const keyVal = document.getElementById('api-key-input').value;
-    const modVal = document.getElementById('api-model-select').value;
-    setSavedApiKey(keyVal);
-    setSavedModel(modVal);
-    document.getElementById('modal-api').hidden = true;
-    renderHeaderState();
-    showToast(keyVal.trim() ? 'Gemini APIキーをブラウザに保存しました' : 'APIキーを削除しました');
-
-    if (keyVal.trim() && pendingPhotoForRetry) {
-      const retry = pendingPhotoForRetry;
-      pendingPhotoForRetry = null;
-      try {
-        state.currentPhoto = {
-          visionDataUrl: retry.visionDataUrl,
-          thumbDataUrl: retry.thumbDataUrl,
-          statusText: '🤖 AIで相手編成を解析中...',
-        };
-        renderPhotoStrip();
-        const { ids, usedModel } = await recognizeTeamFromPhoto({
-          apiKey: keyVal.trim(),
-          preferredModel: modVal,
-          base64Data: retry.base64Data,
-          mimeType: retry.mimeType,
-          dexPokemon: state.dex.pokemon,
-          topOrderIds: state.topOrderIds,
-        });
-        if (ids.length) {
-          const nextOpp = [null, null, null, null, null, null];
-          ids.slice(0, 6).forEach((pid, i) => {
-            nextOpp[i] = createFighterFromStats(pid);
-          });
-          state.oppTeam = nextOpp;
-          state.oppIdx = 0;
-          state.activeOppMove = '';
-          syncDefaultMoves();
-          saveOppTeam();
-          state.currentPhoto.statusText = `✅ AI読取完了 (${ids.length}体)`;
-          recordCurrentOpponentToHistory(`写真AI読取 (${usedModel})`, retry.thumbDataUrl);
-          renderAll();
-          showToast(`相手編成 (${ids.length}体) を自動入力しました！`);
-        }
-      } catch (err) {
-        showToast(err.message || '認識に失敗しました');
-      }
-    }
-  });
-
-  document.getElementById('btn-clear-api')?.addEventListener('click', () => {
-    document.getElementById('api-key-input').value = '';
-    setSavedApiKey('');
-    renderHeaderState();
-    showToast('保存済みのAPIキーを消去しました');
-  });
-
-  // Theme toggle
   document.getElementById('btn-theme-toggle')?.addEventListener('click', () => {
     const isDark = document.documentElement.getAttribute('data-theme') === 'dark';
     if (isDark) {
@@ -2014,7 +2119,6 @@ function wireGlobalControls() {
     }
   });
 
-  // Mobile 2-Tab switcher
   document.querySelectorAll('[data-mob-tab-btn]').forEach((btn) => {
     btn.addEventListener('click', () => {
       const tab = btn.getAttribute('data-mob-tab-btn');
@@ -2026,7 +2130,6 @@ function wireGlobalControls() {
     });
   });
 
-  // Close modal buttons & backdrop clicks
   document.querySelectorAll('[data-close-modal]').forEach((btn) => {
     btn.addEventListener('click', () => {
       const id = btn.getAttribute('data-close-modal');
@@ -2039,9 +2142,13 @@ function wireGlobalControls() {
     });
   });
 
-  // Keyboard shortcuts for PC speed (1-6 switches Opponent slot, / opens picker, Esc closes modal)
   window.addEventListener('keydown', (e) => {
     if (e.key === 'Escape') {
+      const picker = document.getElementById('modal-picker');
+      if (picker && !picker.hidden) {
+        picker.hidden = true;
+        return;
+      }
       document.querySelectorAll('.modal-backdrop').forEach((m) => {
         m.hidden = true;
       });
