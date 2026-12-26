@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """
-Precompute compact 48-dim perceptual visual signatures (12-bin HSV/earth color histogram
-+ 3x3 spatial RGB & silhouette density) for Pokémon sprites so the browser can match
-Switch Team Preview photos locally in <30ms with ZERO API key.
+Precompute compact 48-dim perceptual visual signatures using official Pokémon HOME 3D renders
+(sprites/pokemon/other/home/{id}.png, which match Nintendo Switch SV Team Preview icons!)
+with fallback to standard sprites.
 """
 
 import io
@@ -15,7 +15,8 @@ from PIL import Image
 
 ROOT = Path(__file__).resolve().parent.parent
 DATA_DIR = ROOT / "data"
-SPRITE_BASE = "https://raw.githubusercontent.com/PokeAPI/sprites/master/sprites/pokemon/"
+HOME_SPRITE_BASE = "https://raw.githubusercontent.com/PokeAPI/sprites/master/sprites/pokemon/other/home/"
+FALLBACK_SPRITE_BASE = "https://raw.githubusercontent.com/PokeAPI/sprites/master/sprites/pokemon/"
 
 
 def rgb_to_hsv_deg(r: float, g: float, b: float):
@@ -39,31 +40,33 @@ def color_bin_index(r: float, g: float, b: float) -> int:
     h, s, v = rgb_to_hsv_deg(r, g, b)
     if s < 0.16:
         if v < 0.30:
-            return 0  # Dark / Black
+            return 0
         if v < 0.68:
-            return 1  # Gray / Silver
-        return 2      # White / Light
+            return 1
+        return 2
     if s < 0.42 and v < 0.64 and (h < 52 or h >= 332):
-        return 3      # Brown / Tan / Earth
+        return 3
     if h < 22 or h >= 340:
-        return 4      # Red / Crimson
+        return 4
     if h < 48:
-        return 5      # Orange / Gold
+        return 5
     if h < 76:
-        return 6      # Yellow
+        return 6
     if h < 160:
-        return 7      # Green
+        return 7
     if h < 205:
-        return 8      # Cyan / Ice
+        return 8
     if h < 255:
-        return 9      # Blue
+        return 9
     if h < 300:
-        return 10     # Violet / Indigo
-    return 11         # Pink / Magenta
+        return 10
+    return 11
 
 
 def compute_signature_from_rgba(img: Image.Image):
     rgba = img.convert("RGBA")
+    if max(rgba.size) > 128:
+        rgba.thumbnail((128, 128), Image.Resampling.LANCZOS)
     w, h = rgba.size
     px = rgba.load()
 
@@ -86,14 +89,11 @@ def compute_signature_from_rgba(img: Image.Image):
     y0 = ys_sorted[int(len(ys_sorted) * 0.02)]
     y1 = max(y0 + 1, ys_sorted[int(len(ys_sorted) * 0.98)])
 
-    # Brightness normalization (85th percentile channel value)
     lum_vals = sorted(max(r, g, b) for _, _, r, g, b in fg_pixels)
     scale = max(90.0, float(lum_vals[int(len(lum_vals) * 0.85)]))
 
     hist = [0.0] * 12
-    # 3x3 spatial cells: [sumR, sumG, sumB, fgCount, totalCount]
     cells = [[0.0, 0.0, 0.0, 0, 0] for _ in range(9)]
-
     bw = max(1, x1 - x0 + 1)
     bh = max(1, y1 - y0 + 1)
 
@@ -108,14 +108,12 @@ def compute_signature_from_rgba(img: Image.Image):
                 nr = min(1.0, r / scale)
                 ng = min(1.0, g / scale)
                 nb = min(1.0, b / scale)
-                b_idx = color_bin_index(nr, ng, nb)
-                hist[b_idx] += 1.0
+                hist[color_bin_index(nr, ng, nb)] += 1.0
                 cells[cidx][0] += nr
                 cells[cidx][1] += ng
                 cells[cidx][2] += nb
                 cells[cidx][3] += 1
 
-    # L2-normalize histogram to 0..100 integers
     h_norm = math.sqrt(sum(v * v for v in hist)) or 1.0
     hist_q = [int(round((v / h_norm) * 100)) for v in hist]
 
@@ -135,35 +133,38 @@ def compute_signature_from_rgba(img: Image.Image):
 
 
 def fetch_and_sig(poke_id: str, sprite_num: int):
-    url = f"{SPRITE_BASE}{sprite_num}.png"
-    req = urllib.request.Request(url, headers={"User-Agent": "PokeBattleToolSigBuilder/1.0"})
-    with urllib.request.urlopen(req, timeout=15) as resp:
-        data = resp.read()
-    img = Image.open(io.BytesIO(data))
-    return poke_id, compute_signature_from_rgba(img)
+    for base in (HOME_SPRITE_BASE, FALLBACK_SPRITE_BASE):
+        try:
+            url = f"{base}{sprite_num}.png"
+            req = urllib.request.Request(url, headers={"User-Agent": "PokeBattleToolSigBuilder/2.0"})
+            with urllib.request.urlopen(req, timeout=15) as resp:
+                img = Image.open(io.BytesIO(resp.read()))
+            sig = compute_signature_from_rgba(img)
+            if sig:
+                return poke_id, sig
+        except Exception:
+            continue
+    return poke_id, None
 
 
 def main():
     dex = json.loads((DATA_DIR / "dex.json").read_text(encoding="utf-8"))
     stats = json.loads((DATA_DIR / "stats-latest.json").read_text(encoding="utf-8"))
 
-    # Prioritize all ranked SV BSS Pokémon + all high-BST (BST >= 470) Pokémon across the dex
+    # Cover Top 150 official Pokémon HOME ranked species + all high-BST SV species (top ~350 competitive Pokémon)
     target_ids = []
     seen = set()
     for p in stats["pokemon"]:
-        if p["id"] in dex["pokemon"]:
-            target_ids.append(p["id"])
-            seen.add(p["id"])
-
-    for pid, pinfo in dex["pokemon"].items():
-        if pid in seen:
+        pid = p["id"]
+        if pid not in dex["pokemon"] or pid in seen:
             continue
-        bst = sum(pinfo["bs"])
-        if bst >= 485:
+        if (p.get("rank", 0) > 0) or sum(dex["pokemon"][pid]["bs"]) >= 480:
             target_ids.append(pid)
             seen.add(pid)
+            if len(target_ids) >= 380:
+                break
 
-    print(f"Computing visual signatures for {len(target_ids)} Pokémon sprites...")
+    print(f"Computing HOME 3D visual signatures for {len(target_ids)} SV Pokémon...")
     sigs = {}
     with ThreadPoolExecutor(max_workers=32) as pool:
         futures = {
@@ -179,11 +180,10 @@ def main():
             except Exception as exc:
                 print(f"Skip {pid}: {exc}")
 
-    # Maintain deterministic order
     ordered_sigs = {pid: sigs[pid] for pid in target_ids if pid in sigs}
     out_file = DATA_DIR / "sprite-sigs.json"
-    out_file.write_text(json.dumps({"v": 1, "sigs": ordered_sigs}, separators=(",", ":")), encoding="utf-8")
-    print(f"Saved {len(ordered_sigs)} signatures to {out_file} ({out_file.stat().st_size / 1024:.1f} KB)")
+    out_file.write_text(json.dumps({"v": 2, "sigs": ordered_sigs}, separators=(",", ":")), encoding="utf-8")
+    print(f"Saved {len(ordered_sigs)} HOME 3D signatures to {out_file} ({out_file.stat().st_size / 1024:.1f} KB)")
 
 
 if __name__ == "__main__":

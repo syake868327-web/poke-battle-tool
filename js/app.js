@@ -19,6 +19,8 @@ import {
   LAYOUT_PRESETS,
   loadSpriteSignatures,
   preparePhotoCanvas,
+  captureCanvasFromVideo,
+  autoDetectOpponentRegion,
   computeSlotBoxes,
   matchSixSlotsVisually,
   detectPokemonNamesViaLocalOcr,
@@ -30,6 +32,7 @@ const STORAGE_HISTORY = 'pbt_battle_history_v2';
 const STORAGE_THEME = 'pbt_theme_v1';
 
 const SPRITE_BASE = 'https://raw.githubusercontent.com/PokeAPI/sprites/master/sprites/pokemon/';
+const HOME_SPRITE_BASE = 'https://raw.githubusercontent.com/PokeAPI/sprites/master/sprites/pokemon/other/home/';
 
 const COMMON_COMP_ITEMS = [
   'none',
@@ -487,8 +490,10 @@ function renderLeftStatsPane() {
       ? `<span class="type-pill t-${opp.tera}">テラス中: ${TYPE_JA[opp.tera]}</span>`
       : '';
 
-  const rankText = st
-    ? `使用率 #${st.rank}（${st.usage}%）`
+  const rankText = st && st.rank > 0
+    ? `公式使用率 ${st.rank}位`
+    : st
+    ? `公式HOME集計（151位以下）`
     : `図鑑No.${pDex.num}（全種ダメ計対応）`;
 
   const bsHtml = STAT_KEYS.map((k, i) => `<span class="bs-item"><span>${k}</span>${pDex.bs[i]}</span>`).join('');
@@ -562,8 +567,9 @@ function renderLeftStatsPane() {
     .slice(0, 5)
     .map(([spStr, pct]) => {
       const parsed = parseSpread(spStr);
-      const isAct = opp.nature === parsed.nature && JSON.stringify(opp.evs) === JSON.stringify(parsed.evs);
-      return `<button type="button" class="stat-chip ${isAct ? 'active' : ''}" data-set-opp-spread="${escapeHtml(spStr)}">${escapeHtml(formatSpreadJa(spStr))} <span class="stat-chip-pct">${pct}%</span></button>`;
+      const isAct = opp.nature === parsed.nature;
+      const natJa = NATURES[parsed.nature]?.ja || parsed.nature;
+      return `<button type="button" class="stat-chip ${isAct ? 'active' : ''}" data-set-opp-spread="${escapeHtml(spStr)}">${escapeHtml(natJa)} <span class="stat-chip-pct">${pct}%</span></button>`;
     })
     .join('');
 
@@ -608,14 +614,14 @@ function renderLeftStatsPane() {
         <div class="chip-wrap">${itemsHtml || '<span class="sec-hint">右欄から持ち物を選択可能</span>'}</div>
       </div>
       <div>
-        <div class="sec-head"><h3 class="sec-title">✨ 特性・主な配分</h3></div>
+        <div class="sec-head"><h3 class="sec-title">✨ 特性・性格 使用率順</h3></div>
         <div class="chip-wrap" style="margin-bottom:6px;">${abilsHtml}</div>
         <div class="chip-wrap">${spreadsHtml}</div>
       </div>
     </div>
 
     <div style="margin-top:11px;font-size:0.71rem;color:var(--ink-muted);">
-      集計元: ${escapeHtml(regMeta?.label || '')}（${(regMeta?.totalBattles || 0).toLocaleString()}戦 / 毎月自動更新）
+      集計元: ${escapeHtml(regMeta?.label || '')}（${(regMeta?.trainers || 0).toLocaleString()}人集計 / sv.pokedb.tokyo 準拠）
     </div>
   `;
 
@@ -1334,7 +1340,7 @@ function appendMorePickerItems(batchSize = 120) {
   for (const id of slice) {
     const p = state.dex.pokemon[id];
     const st = state.statMap.get(id);
-    const rankInfo = st ? `#${st.rank} (${st.usage}%)` : `No.${p.num}`;
+    const rankInfo = st && st.rank > 0 ? `使用率 ${st.rank}位` : `No.${p.num}`;
     const btn = document.createElement('button');
     btn.type = 'button';
     btn.className = 'picker-item';
@@ -1384,74 +1390,112 @@ function onPokemonPicked(pokeId) {
 }
 
 /* ==========================================================================
-   API-Key-Free Instant Photo Scanner (Visual Sprite Matching + Local Japanese OCR)
+   API-Key-Free Live Camera Guide + Auto-Detect + Free-Drag Photo Scanner
    ========================================================================== */
+
+let liveCamStream = null;
+let dragState = null; // { startX, startY, curX, curY } in normalized 0..1 coords
+
+async function startLiveCamera() {
+  const stage = document.getElementById('live-cam-stage');
+  const video = document.getElementById('live-cam-video');
+  if (!navigator.mediaDevices?.getUserMedia || !video) {
+    // Graceful fallback to native camera file picker
+    document.getElementById('input-camera-capture')?.click();
+    return;
+  }
+  try {
+    stopLiveCamera();
+    liveCamStream = await navigator.mediaDevices.getUserMedia({
+      video: {
+        facingMode: { ideal: 'environment' },
+        width: { ideal: 1280 },
+        height: { ideal: 720 },
+      },
+      audio: false,
+    });
+    video.srcObject = liveCamStream;
+    await video.play();
+    stage.hidden = false;
+  } catch (err) {
+    showToast('カメラ権限がないため画像選択モードを開きます');
+    document.getElementById('input-camera-capture')?.click();
+  }
+}
+
+function stopLiveCamera() {
+  if (liveCamStream) {
+    liveCamStream.getTracks().forEach((t) => t.stop());
+    liveCamStream = null;
+  }
+  const video = document.getElementById('live-cam-video');
+  if (video) video.srcObject = null;
+  const stage = document.getElementById('live-cam-stage');
+  if (stage) stage.hidden = true;
+}
+
+async function runScannerOnPrepared(prepared, initialRegionOverride = null) {
+  const workspace = document.getElementById('scanner-workspace');
+  const statusBox = document.getElementById('scan-status-box');
+  workspace.hidden = false;
+  if (statusBox) statusBox.textContent = '🔍 画面内の相手6体エリアを自動検出しています...';
+
+  const sigs = await loadSpriteSignatures();
+  const autoRegion = initialRegionOverride || autoDetectOpponentRegion(prepared.canvas);
+
+  state.scanSession = {
+    canvas: prepared.canvas,
+    visionDataUrl: prepared.visionDataUrl,
+    thumbDataUrl: prepared.thumbDataUrl,
+    presetKey: initialRegionOverride ? 'col-6' : 'auto',
+    region: { ...autoRegion },
+    sigs,
+    slots: [],
+    ocrOverrides: new Map(),
+  };
+
+  syncScanControlsFromRegion();
+  executeVisualMatchPass();
+
+  if (statusBox) {
+    statusBox.textContent = `✅ ${autoRegion.autoLabel || '6枠を自動検出しました（ズレたら写真上をなぞって調整可）'}`;
+  }
+
+  // Parallel local Japanese OCR (zero API key)
+  detectPokemonNamesViaLocalOcr(prepared.canvas, state.dex.pokemon, state.rankMap)
+    .then((ocrHits) => {
+      if (!state.scanSession || state.scanSession.canvas !== prepared.canvas) return;
+      if (ocrHits.length >= 1) {
+        ocrHits.slice(0, 6).forEach((hit, idx) => {
+          state.scanSession.ocrOverrides.set(idx, hit.id);
+          if (state.scanSession.slots[idx]) {
+            state.scanSession.slots[idx].pickedId = hit.id;
+            if (!state.scanSession.slots[idx].candidates.includes(hit.id)) {
+              state.scanSession.slots[idx].candidates.unshift(hit.id);
+            }
+          }
+        });
+        applyScannedSlotsToOpponentTeam();
+        renderScanSlotsList();
+        if (statusBox) {
+          statusBox.textContent = `✨ 自動検出＋文字認識で ${ocrHits.length}体の名前も確認・反映しました！`;
+        }
+      }
+    })
+    .catch(() => {});
+}
 
 async function handleIncomingPhotoFile(file) {
   if (!file || !file.type.startsWith('image/')) {
     showToast('画像ファイルを選択してください');
     return;
   }
-
-  const workspace = document.getElementById('scanner-workspace');
-  const statusBox = document.getElementById('scan-status-box');
-  workspace.hidden = false;
-  if (statusBox) statusBox.textContent = '📸 画像を読み込んで6枠を自動解析しています...';
-
+  stopLiveCamera();
   try {
-    const [prepared, sigs] = await Promise.all([
-      preparePhotoCanvas(file),
-      loadSpriteSignatures(),
-    ]);
-
-    const preset = LAYOUT_PRESETS[prepared.initialPreset] || LAYOUT_PRESETS['sv-preview'];
-    state.scanSession = {
-      canvas: prepared.canvas,
-      visionDataUrl: prepared.visionDataUrl,
-      thumbDataUrl: prepared.thumbDataUrl,
-      presetKey: preset.key,
-      region: { ...preset },
-      sigs,
-      slots: [],
-      ocrOverrides: new Map(),
-    };
-
-    syncScanControlsFromRegion();
-    executeVisualMatchPass();
-
-    if (statusBox) {
-      statusBox.textContent = '✅ アイコン画像から6体を自動セットしました！（日本語テキストも並列スキャン中... / 候補タップで即変更可）';
-    }
-
-    // Run progressive local Japanese OCR in parallel (no API key!)
-    detectPokemonNamesViaLocalOcr(prepared.canvas, state.dex.pokemon, state.rankMap)
-      .then((ocrHits) => {
-        if (!state.scanSession || state.scanSession.canvas !== prepared.canvas) return;
-        if (ocrHits.length >= 1) {
-          ocrHits.slice(0, 6).forEach((hit, idx) => {
-            state.scanSession.ocrOverrides.set(idx, hit.id);
-            if (state.scanSession.slots[idx]) {
-              state.scanSession.slots[idx].pickedId = hit.id;
-              if (!state.scanSession.slots[idx].candidates.includes(hit.id)) {
-                state.scanSession.slots[idx].candidates.unshift(hit.id);
-              }
-            }
-          });
-          applyScannedSlotsToOpponentTeam();
-          renderScanSlotsList();
-          if (statusBox) {
-            statusBox.textContent = `✨ 画像＋文字認識で ${ocrHits.length}体の名前テキストを検出し自動反映しました！`;
-          }
-        } else if (statusBox) {
-          statusBox.textContent = '✅ アイコン特徴から6体を自動判定しました（緑の枠がずれている場合は配置ボタンで即調整できます）';
-        }
-      })
-      .catch(() => {
-        if (statusBox) {
-          statusBox.textContent = '✅ アイコン特徴から6体を自動判定しました（候補タップで即修正できます）';
-        }
-      });
+    const prepared = await preparePhotoCanvas(file);
+    await runScannerOnPrepared(prepared, null);
   } catch (err) {
+    const statusBox = document.getElementById('scan-status-box');
     if (statusBox) statusBox.textContent = `⚠️ ${err.message || '画像の解析に失敗しました'}`;
     showToast(err.message || '画像の解析に失敗しました');
   }
@@ -1459,18 +1503,9 @@ async function handleIncomingPhotoFile(file) {
 
 function syncScanControlsFromRegion() {
   if (!state.scanSession) return;
-  const reg = state.scanSession.region;
   document.querySelectorAll('[data-scan-preset]').forEach((btn) => {
     btn.classList.toggle('active', btn.getAttribute('data-scan-preset') === state.scanSession.presetKey);
   });
-  const slX = document.getElementById('scan-sl-x');
-  const slY = document.getElementById('scan-sl-y');
-  const slW = document.getElementById('scan-sl-w');
-  const slH = document.getElementById('scan-sl-h');
-  if (slX) slX.value = Math.round(reg.x * 100);
-  if (slY) slY.value = Math.round(reg.y * 100);
-  if (slW) slW.value = Math.round(reg.w * 100);
-  if (slH) slH.value = Math.round(reg.h * 100);
 }
 
 function executeVisualMatchPass() {
@@ -1485,7 +1520,6 @@ function executeVisualMatchPass() {
     rankMap: state.rankMap,
   });
 
-  // Preserve any manual / OCR overrides unless framing changed manually
   for (const [idx, overrideId] of sess.ocrOverrides.entries()) {
     if (slots[idx]) {
       slots[idx].pickedId = overrideId;
@@ -1501,7 +1535,7 @@ function executeVisualMatchPass() {
   applyScannedSlotsToOpponentTeam();
 }
 
-function drawScanOverlayCanvas() {
+function drawScanOverlayCanvas(previewDragRect = null) {
   const sess = state.scanSession;
   const outCanvas = document.getElementById('scan-overlay-canvas');
   if (!sess || !outCanvas) return;
@@ -1511,18 +1545,22 @@ function drawScanOverlayCanvas() {
   const ctx = outCanvas.getContext('2d');
   ctx.drawImage(sess.canvas, 0, 0);
 
-  const boxes = computeSlotBoxes(sess.canvas.width, sess.canvas.height, sess.region);
+  const activeRegion = previewDragRect
+    ? { cols: sess.region.cols || 1, rows: sess.region.rows || 6, ...previewDragRect }
+    : sess.region;
+
+  const boxes = computeSlotBoxes(sess.canvas.width, sess.canvas.height, activeRegion);
   const lineW = Math.max(3, Math.round(sess.canvas.width / 220));
   const fontSz = Math.max(16, Math.round(sess.canvas.width / 34));
 
   boxes.forEach((b, i) => {
-    ctx.strokeStyle = '#22c55e';
+    ctx.strokeStyle = previewDragRect ? '#38bdf8' : '#22c55e';
     ctx.lineWidth = lineW;
     ctx.strokeRect(b.x, b.y, b.w, b.h);
 
     ctx.fillStyle = 'rgba(15, 23, 42, 0.85)';
     ctx.fillRect(b.x, b.y, fontSz * 1.4, fontSz * 1.25);
-    ctx.fillStyle = '#4ade80';
+    ctx.fillStyle = previewDragRect ? '#38bdf8' : '#4ade80';
     ctx.font = `900 ${fontSz}px sans-serif`;
     ctx.fillText(String(i + 1), b.x + fontSz * 0.35, b.y + fontSz * 0.98);
   });
@@ -1878,6 +1916,7 @@ async function init() {
   }
 
   try {
+    loadSpriteSignatures().catch(() => {});
     const [dexRes, statsRes] = await Promise.all([
       fetch('./data/dex.json'),
       fetch('./data/stats-latest.json'),
@@ -1942,40 +1981,107 @@ function wireGlobalControls() {
     document.getElementById('modal-camera').hidden = false;
   });
 
+  document.getElementById('btn-start-live-cam')?.addEventListener('click', startLiveCamera);
+  document.getElementById('btn-stop-live-cam')?.addEventListener('click', stopLiveCamera);
+  document.getElementById('btn-live-shutter')?.addEventListener('click', async () => {
+    const video = document.getElementById('live-cam-video');
+    if (!video || !video.videoWidth) return;
+    // Matches the live viewfinder green 6-slot guide overlay (left:58%, top:7%, width:34%, height:86%)
+    const prepared = captureCanvasFromVideo(video, { x: 0.58, y: 0.07, w: 0.34, h: 0.86 });
+    stopLiveCamera();
+    await runScannerOnPrepared(prepared, {
+      ...prepared.lockedRegion,
+      autoLabel: 'ライブカメラの緑枠から6体を即時読取しました（ズレたらなぞって調整可）',
+    });
+  });
+
   document.getElementById('btn-confirm-scan')?.addEventListener('click', () => {
+    stopLiveCamera();
     recordCurrentOpponentToHistory('写真スキャン記録', state.scanSession?.thumbDataUrl || null);
     document.getElementById('modal-camera').hidden = true;
     showToast('相手編成6体を記録しました！');
   });
 
-  // Scanner layout preset buttons & sliders
+  // Direct Touch / Mouse Free-Drag Bounding Box on #scan-overlay-canvas
+  const scanCanvas = document.getElementById('scan-overlay-canvas');
+  const getNormCanvasPoint = (e) => {
+    const rect = scanCanvas.getBoundingClientRect();
+    const nx = Math.max(0, Math.min(1, (e.clientX - rect.left) / Math.max(1, rect.width)));
+    const ny = Math.max(0, Math.min(1, (e.clientY - rect.top) / Math.max(1, rect.height)));
+    return { nx, ny };
+  };
+
+  scanCanvas?.addEventListener('pointerdown', (e) => {
+    if (!state.scanSession) return;
+    e.preventDefault();
+    scanCanvas.setPointerCapture(e.pointerId);
+    const { nx, ny } = getNormCanvasPoint(e);
+    dragState = { startX: nx, startY: ny, curX: nx, curY: ny };
+  });
+
+  scanCanvas?.addEventListener('pointermove', (e) => {
+    if (!dragState || !state.scanSession) return;
+    e.preventDefault();
+    const { nx, ny } = getNormCanvasPoint(e);
+    dragState.curX = nx;
+    dragState.curY = ny;
+    const x = Math.min(dragState.startX, dragState.curX);
+    const y = Math.min(dragState.startY, dragState.curY);
+    const w = Math.max(0.05, Math.abs(dragState.curX - dragState.startX));
+    const h = Math.max(0.05, Math.abs(dragState.curY - dragState.startY));
+    drawScanOverlayCanvas({ x, y, w, h });
+  });
+
+  const finishCanvasDrag = () => {
+    if (!dragState || !state.scanSession) return;
+    const dx = Math.abs(dragState.curX - dragState.startX);
+    const dy = Math.abs(dragState.curY - dragState.startY);
+    const d = dragState;
+    dragState = null;
+    if (dx < 0.04 && dy < 0.04) {
+      drawScanOverlayCanvas();
+      return;
+    }
+    const x = Math.min(d.startX, d.curX);
+    const y = Math.min(d.startY, d.curY);
+    const w = Math.max(0.06, Math.min(1 - x, dx));
+    const h = Math.max(0.06, Math.min(1 - y, dy));
+    const pixelAspect = (w * state.scanSession.canvas.width) / Math.max(1, h * state.scanSession.canvas.height);
+    let cols = state.scanSession.region.cols || 1;
+    let rows = state.scanSession.region.rows || 6;
+    if (state.scanSession.presetKey === 'auto') {
+      if (pixelAspect > 2.2) { cols = 6; rows = 1; }
+      else if (pixelAspect > 0.75) { cols = 2; rows = 3; }
+      else { cols = 1; rows = 6; }
+    }
+    state.scanSession.region = { cols, rows, x, y, w, h };
+    state.scanSession.ocrOverrides.clear();
+    executeVisualMatchPass();
+    const statusBox = document.getElementById('scan-status-box');
+    if (statusBox) statusBox.textContent = '✅ 指定した範囲から6体を再読取しました！';
+  };
+
+  scanCanvas?.addEventListener('pointerup', finishCanvasDrag);
+  scanCanvas?.addEventListener('pointercancel', finishCanvasDrag);
+
+  // Scanner layout preset buttons
   document.querySelectorAll('[data-scan-preset]').forEach((btn) => {
     btn.addEventListener('click', () => {
       if (!state.scanSession) return;
       const key = btn.getAttribute('data-scan-preset');
-      const preset = LAYOUT_PRESETS[key];
-      if (!preset) return;
       state.scanSession.presetKey = key;
-      state.scanSession.region = { ...preset };
       state.scanSession.ocrOverrides.clear();
+      if (key === 'auto') {
+        state.scanSession.region = autoDetectOpponentRegion(state.scanSession.canvas);
+      } else {
+        const preset = LAYOUT_PRESETS[key];
+        if (!preset) return;
+        state.scanSession.region = { ...preset };
+      }
       syncScanControlsFromRegion();
       executeVisualMatchPass();
     });
   });
-
-  for (const [id, prop] of [
-    ['scan-sl-x', 'x'],
-    ['scan-sl-y', 'y'],
-    ['scan-sl-w', 'w'],
-    ['scan-sl-h', 'h'],
-  ]) {
-    document.getElementById(id)?.addEventListener('input', (e) => {
-      if (!state.scanSession) return;
-      state.scanSession.region[prop] = Number(e.target.value) / 100;
-      state.scanSession.ocrOverrides.clear();
-      executeVisualMatchPass();
-    });
-  }
 
   document.getElementById('btn-quick-search')?.addEventListener('click', () => {
     const emptyIdx = state.oppTeam.findIndex((x) => !x);
@@ -2011,22 +2117,27 @@ function wireGlobalControls() {
   });
 
   document.getElementById('btn-sample-scan')?.addEventListener('click', async () => {
+    stopLiveCamera();
     const statusBox = document.getElementById('scan-status-box');
     document.getElementById('scanner-workspace').hidden = false;
-    if (statusBox) statusBox.textContent = '🧪 サンプル選出画面を生成して自動認識を実行中...';
-    const sampleIds = ['koraidon', 'calyrexshadow', 'tinglu', 'chienpao', 'urshifurapidstrike', 'dragonite'];
+    if (statusBox) statusBox.textContent = '🧪 机の余白あり・オフセンターの実機風サンプル写真を生成中...';
+    const sampleIds = ['koraidon', 'chienpao', 'tinglu', 'calyrexshadow', 'miraidon', 'fluttermane'];
     const c = document.createElement('canvas');
     c.width = 1280;
-    c.height = 720;
+    c.height = 800;
     const ctx = c.getContext('2d');
-    ctx.fillStyle = '#121c2e';
-    ctx.fillRect(0, 0, 1280, 720);
-    ctx.fillStyle = '#1c2c48';
-    ctx.fillRect(60, 90, 490, 560);
-    const rx = Math.round(0.60 * 1280);
-    const ry = Math.round(0.14 * 720);
-    const rw = Math.round(0.28 * 1280);
-    const rh = Math.round(0.78 * 720);
+    // Dark desk background surrounding an off-center Switch screen!
+    ctx.fillStyle = '#090c12';
+    ctx.fillRect(0, 0, 1280, 800);
+    // Switch screen sits off-center (x=130..1030, y=120..680)
+    const sx = 130, sy = 120, sw = 900, sh = 560;
+    ctx.fillStyle = '#182438';
+    ctx.fillRect(sx, sy, sw, sh);
+    // Left player panel
+    ctx.fillStyle = '#22334d';
+    ctx.fillRect(sx + 40, sy + 70, 340, 440);
+    // Right opponent 6-icon column inside Switch screen (NOT at old fixed 0.60..0.88!)
+    const rx = sx + 540, ry = sy + 64, rw = 260, rh = 444;
     const cellH = rh / 6;
 
     await Promise.all(
@@ -2038,13 +2149,13 @@ function wireGlobalControls() {
             im.crossOrigin = 'anonymous';
             im.onload = () => {
               const cy0 = Math.round(ry + i * cellH);
-              ctx.fillStyle = '#202e44';
+              ctx.fillStyle = '#263752';
               ctx.fillRect(rx + 6, cy0 + 4, rw - 12, Math.round(cellH) - 8);
-              ctx.drawImage(im, rx + Math.round((rw - 84) / 2), cy0 + Math.round((cellH - 84) / 2), 84, 84);
+              ctx.drawImage(im, rx + Math.round((rw - 66) / 2), cy0 + Math.round((cellH - 66) / 2), 66, 66);
               resolve();
             };
             im.onerror = () => resolve();
-            im.src = spriteUrl(p);
+            im.src = `${HOME_SPRITE_BASE}${p.sprite || p.num}.png`;
           })
       )
     );
@@ -2133,12 +2244,16 @@ function wireGlobalControls() {
   document.querySelectorAll('[data-close-modal]').forEach((btn) => {
     btn.addEventListener('click', () => {
       const id = btn.getAttribute('data-close-modal');
+      if (id === 'modal-camera') stopLiveCamera();
       document.getElementById(id).hidden = true;
     });
   });
   document.querySelectorAll('.modal-backdrop').forEach((bd) => {
     bd.addEventListener('click', (e) => {
-      if (e.target === bd) bd.hidden = true;
+      if (e.target === bd) {
+        if (bd.id === 'modal-camera') stopLiveCamera();
+        bd.hidden = true;
+      }
     });
   });
 
@@ -2149,6 +2264,7 @@ function wireGlobalControls() {
         picker.hidden = true;
         return;
       }
+      stopLiveCamera();
       document.querySelectorAll('.modal-backdrop').forEach((m) => {
         m.hidden = true;
       });

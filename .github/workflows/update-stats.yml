@@ -1,8 +1,10 @@
-name: Monthly Smogon SV BSS Stats Update
+name: Auto-Update Official Pokémon HOME SV Singles Stats
 
 on:
   schedule:
-    - cron: '30 3 3,10 * *'
+    # Sync weekly (Monday 04:00 UTC) and right after season rollover (2nd of each month)
+    - cron: '0 4 * * 1'
+    - cron: '0 4 2 * *'
   workflow_dispatch:
 
 permissions:

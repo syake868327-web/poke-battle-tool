@@ -1389,6 +1389,11 @@ img {
   overflow-y: auto;
 }
 
+/* Sub-modals (like Pokémon Picker opened from My Team or Scanner) always stack cleanly on top */
+.modal-backdrop.modal-top {
+  z-index: 140;
+}
+
 .modal-panel {
   width: 100%;
   max-width: 740px;
@@ -1426,12 +1431,84 @@ img {
   flex-shrink: 0;
 }
 
-/* Keyless Photo Scanner Overlay & 6-Slot Candidate Verifier */
+/* Live Camera Viewfinder with Real-Time 6-Slot Guide Overlay */
+.live-cam-stage {
+  margin-top: 10px;
+  border-radius: var(--radius-md);
+  overflow: hidden;
+  background: #070b12;
+  border: 1px solid var(--border-strong);
+}
+
+.live-cam-viewport {
+  position: relative;
+  width: 100%;
+  max-height: 54vh;
+  aspect-ratio: 16 / 10;
+  background: #000;
+  overflow: hidden;
+}
+
+.live-cam-video {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+.live-cam-guide-col {
+  position: absolute;
+  left: 58%;
+  top: 7%;
+  width: 34%;
+  height: 86%;
+  display: grid;
+  grid-template-rows: repeat(6, 1fr);
+  gap: 3px;
+  pointer-events: none;
+}
+
+.live-cam-guide-cell {
+  border: 2px solid #22c55e;
+  border-radius: 6px;
+  background: rgba(34, 197, 94, 0.08);
+  display: flex;
+  align-items: flex-start;
+  padding: 2px 5px;
+  color: #4ade80;
+  font-size: 0.72rem;
+  font-weight: 900;
+  text-shadow: 0 1px 2px #000;
+}
+
+.live-cam-hint {
+  position: absolute;
+  left: 10px;
+  top: 10px;
+  max-width: 52%;
+  padding: 5px 8px;
+  border-radius: 6px;
+  background: rgba(15, 23, 42, 0.78);
+  color: #f8fafc;
+  font-size: 0.73rem;
+  font-weight: 800;
+  pointer-events: none;
+}
+
+.live-cam-bar {
+  padding: 9px 12px;
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+  background: #0f172a;
+}
+
+/* Keyless Photo Scanner Overlay & Free-Drag Box Canvas */
 .upload-zone {
   border: 2px dashed var(--border-strong);
   border-radius: var(--radius-md);
   background: var(--bg-subtle);
-  padding: 14px 12px;
+  padding: 13px 12px;
   text-align: center;
 }
 
@@ -1483,15 +1560,27 @@ img {
   border-radius: var(--radius-sm);
   padding: 6px;
   display: flex;
-  justify-content: center;
+  flex-direction: column;
+  align-items: center;
+  gap: 5px;
   border: 1px solid var(--border-strong);
 }
 
 .scan-overlay-canvas {
   max-width: 100%;
-  max-height: 240px;
+  max-height: 290px;
   height: auto;
   border-radius: 4px;
+  touch-action: none;
+  cursor: crosshair;
+  user-select: none;
+}
+
+.scan-drag-tip {
+  font-size: 0.72rem;
+  font-weight: 700;
+  color: #cbd5e1;
+  text-align: center;
 }
 
 .scan-layout-bar {
@@ -1500,25 +1589,6 @@ img {
   gap: 5px;
   margin-top: 8px;
   align-items: center;
-}
-
-.scan-sliders-grid {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(135px, 1fr));
-  gap: 6px 10px;
-  margin-top: 8px;
-  padding: 8px 10px;
-  border-radius: var(--radius-xs);
-  background: var(--bg-surface);
-  border: 1px solid var(--border-subtle);
-  font-size: 0.72rem;
-  font-weight: 700;
-}
-
-.scan-sliders-grid label {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
 }
 
 .scan-slots-list {

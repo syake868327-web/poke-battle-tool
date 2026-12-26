@@ -1,53 +1,19 @@
 /**
- * 100% API-Key-Free Browser-Native Pokémon Team Vision & Japanese OCR Engine
- * Combines:
- * 1. 6-Slot Perceptual Sprite Signature Matching (12-bin HSV/Earth Histogram + 3x3 Spatial RGB/Silhouette + Species Clause)
- * 2. In-Browser Japanese OCR (Tesseract.js WebAssembly CDN, optional progressive enhancement when text names exist)
+ * 100% API-Key-Free Browser-Native Pokémon Team Vision & OCR Engine
+ * Features:
+ * 1. Live Camera Guide Capture (getUserMedia with on-screen 6-slot viewfinder)
+ * 2. Automatic Switch Screen & 6-Icon Column Auto-Detector (no fixed-box failures!)
+ * 3. Direct Touch/Mouse Free-Drag Bounding Box Selection on any photo
+ * 4. Official Pokémon HOME 3D Sprite Perceptual Signature Matching + Local Japanese OCR
  */
 
 const TESSERACT_CDN = 'https://cdn.jsdelivr.net/npm/tesseract.js@5/dist/tesseract.min.js';
 
 export const LAYOUT_PRESETS = {
-  'sv-preview': {
-    key: 'sv-preview',
-    label: 'SV選出（右6体）',
-    cols: 1,
-    rows: 6,
-    x: 0.60,
-    y: 0.14,
-    w: 0.28,
-    h: 0.78,
-  },
-  'col-6': {
-    key: 'col-6',
-    label: '縦1列（6体アップ）',
-    cols: 1,
-    rows: 6,
-    x: 0.16,
-    y: 0.05,
-    w: 0.68,
-    h: 0.90,
-  },
-  'grid-2x3': {
-    key: 'grid-2x3',
-    label: '2列×3段（レンタル等）',
-    cols: 2,
-    rows: 3,
-    x: 0.05,
-    y: 0.12,
-    w: 0.90,
-    h: 0.80,
-  },
-  'row-6': {
-    key: 'row-6',
-    label: '横1列（6体並び）',
-    cols: 6,
-    rows: 1,
-    x: 0.04,
-    y: 0.24,
-    w: 0.92,
-    h: 0.52,
-  },
+  'auto': { key: 'auto', label: '✨ 自動検出', cols: 1, rows: 6 },
+  'col-6': { key: 'col-6', label: '縦6体', cols: 1, rows: 6, x: 0.16, y: 0.05, w: 0.68, h: 0.90 },
+  'grid-2x3': { key: 'grid-2x3', label: '2列×3段', cols: 2, rows: 3, x: 0.06, y: 0.12, w: 0.88, h: 0.78 },
+  'row-6': { key: 'row-6', label: '横6体', cols: 6, rows: 1, x: 0.04, y: 0.24, w: 0.92, h: 0.52 },
 };
 
 let spriteSigsCache = null;
@@ -79,9 +45,9 @@ export function loadImageElement(fileOrBlobOrUrl) {
   });
 }
 
-function renderResizedCanvas(img, maxDim) {
-  let w = img.naturalWidth || img.width;
-  let h = img.naturalHeight || img.height;
+function renderResizedCanvas(imgOrCanvas, maxDim) {
+  let w = imgOrCanvas.naturalWidth || imgOrCanvas.videoWidth || imgOrCanvas.width;
+  let h = imgOrCanvas.naturalHeight || imgOrCanvas.videoHeight || imgOrCanvas.height;
   if (w > maxDim || h > maxDim) {
     const scale = maxDim / Math.max(w, h);
     w = Math.max(1, Math.round(w * scale));
@@ -91,15 +57,8 @@ function renderResizedCanvas(img, maxDim) {
   canvas.width = w;
   canvas.height = h;
   const ctx = canvas.getContext('2d', { willReadFrequently: true });
-  ctx.drawImage(img, 0, 0, w, h);
+  ctx.drawImage(imgOrCanvas, 0, 0, w, h);
   return canvas;
-}
-
-export function guessInitialPresetKey(width, height) {
-  const ratio = width / Math.max(1, height);
-  if (ratio < 0.88) return 'col-6';     // Portrait close-up of 6 vertical icons
-  if (ratio > 2.35) return 'row-6';     // Wide horizontal banner of 6 icons
-  return 'sv-preview';                  // Standard 16:9 / 4:3 Switch screen photo
 }
 
 export async function preparePhotoCanvas(fileOrBlob) {
@@ -112,9 +71,293 @@ export async function preparePhotoCanvas(fileOrBlob) {
     thumbDataUrl: thumbCanvas.toDataURL('image/jpeg', 0.72),
     width: workCanvas.width,
     height: workCanvas.height,
-    initialPreset: guessInitialPresetKey(workCanvas.width, workCanvas.height),
   };
 }
+
+export function captureCanvasFromVideo(videoEl, guideRegionNorm) {
+  const workCanvas = renderResizedCanvas(videoEl, 1080);
+  const thumbCanvas = renderResizedCanvas(videoEl, 260);
+  return {
+    canvas: workCanvas,
+    visionDataUrl: workCanvas.toDataURL('image/jpeg', 0.85),
+    thumbDataUrl: thumbCanvas.toDataURL('image/jpeg', 0.72),
+    width: workCanvas.width,
+    height: workCanvas.height,
+    lockedRegion: guideRegionNorm ? { cols: 1, rows: 6, ...guideRegionNorm } : null,
+  };
+}
+
+/* ==========================================================================
+   Automatic Switch Screen + 6-Icon Region Auto-Detector (Zero Fixed-Box Error)
+   ========================================================================== */
+
+function computeDownscaledActivityMap(canvas, maxW = 160) {
+  const scale = Math.min(1, maxW / Math.max(1, canvas.width));
+  const sw = Math.max(24, Math.round(canvas.width * scale));
+  const sh = Math.max(24, Math.round(canvas.height * scale));
+  const tmp = document.createElement('canvas');
+  tmp.width = sw;
+  tmp.height = sh;
+  const ctx = tmp.getContext('2d', { willReadFrequently: true });
+  ctx.drawImage(canvas, 0, 0, sw, sh);
+  const { data } = ctx.getImageData(0, 0, sw, sh);
+
+  const lum = new Float32Array(sw * sh);
+  const sat = new Float32Array(sw * sh);
+  const edge = new Float32Array(sw * sh);
+
+  for (let y = 0; y < sh; y++) {
+    for (let x = 0; x < sw; x++) {
+      const p = y * sw + x;
+      const i = p * 4;
+      const r = data[i];
+      const g = data[i + 1];
+      const b = data[i + 2];
+      const mx = Math.max(r, g, b);
+      const mn = Math.min(r, g, b);
+      lum[p] = 0.299 * r + 0.587 * g + 0.114 * b;
+      sat[p] = mx > 1 ? ((mx - mn) / mx) * 255 : 0;
+    }
+  }
+
+  for (let y = 1; y < sh - 1; y++) {
+    for (let x = 1; x < sw - 1; x++) {
+      const p = y * sw + x;
+      const gx = Math.abs(lum[p + 1] - lum[p - 1]);
+      const gy = Math.abs(lum[p + sw] - lum[p - sw]);
+      edge[p] = Math.min(255, gx + gy);
+    }
+  }
+
+  return { sw, sh, lum, sat, edge, data };
+}
+
+/**
+ * Automatically locate the bright Switch/Monitor screen inside a real smartphone photo
+ * (trims dark room / desk / bezel borders while preserving clean screenshots untouched).
+ */
+function detectScreenBounds(map) {
+  const { sw, sh, lum, sat, edge } = map;
+
+  const rowScore = new Float32Array(sh);
+  const colScore = new Float32Array(sw);
+  let maxRow = 0;
+  let maxCol = 0;
+
+  for (let y = 0; y < sh; y++) {
+    let s = 0;
+    for (let x = 0; x < sw; x++) {
+      const p = y * sw + x;
+      // Screen pixels have higher brightness, colorfulness, or crisp UI edges than dark desk/room
+      s += lum[p] * 0.65 + sat[p] * 0.45 + edge[p] * 0.35;
+    }
+    rowScore[y] = s / sw;
+    if (rowScore[y] > maxRow) maxRow = rowScore[y];
+  }
+
+  for (let x = 0; x < sw; x++) {
+    let s = 0;
+    for (let y = 0; y < sh; y++) {
+      const p = y * sw + x;
+      s += lum[p] * 0.65 + sat[p] * 0.45 + edge[p] * 0.35;
+    }
+    colScore[x] = s / sh;
+    if (colScore[x] > maxCol) maxCol = colScore[x];
+  }
+
+  const rowThr = maxRow * 0.44;
+  const colThr = maxCol * 0.44;
+
+  let y0 = 0;
+  while (y0 < sh - 10 && rowScore[y0] < rowThr) y0++;
+  let y1 = sh - 1;
+  while (y1 > y0 + 10 && rowScore[y1] < rowThr) y1--;
+
+  let x0 = 0;
+  while (x0 < sw - 10 && colScore[x0] < colThr) x0++;
+  let x1 = sw - 1;
+  while (x1 > x0 + 10 && colScore[x1] < colThr) x1--;
+
+  // Only adopt trimmed screen bounds if it forms a reasonable rectangle (>= 28% area)
+  const areaRatio = ((x1 - x0) * (y1 - y0)) / (sw * sh);
+  if (areaRatio < 0.25) {
+    return { x0: 0, y0: 0, x1: sw - 1, y1: sh - 1 };
+  }
+  return { x0, y0, x1, y1 };
+}
+
+/**
+ * Automatically locate the 6 opponent Pokémon icons anywhere inside the photo!
+ * Works on:
+ * - Real smartphone photos of a Switch/TV screen at arbitrary zoom/offset
+ * - Full 16:9 Switch screenshots (auto-locks onto right-side opponent column)
+ * - Cropped vertical 6-icon photos or wide horizontal 6-icon banners
+ */
+export function autoDetectOpponentRegion(canvas) {
+  const map = computeDownscaledActivityMap(canvas, 160);
+  const { sw, sh, sat, edge, data } = map;
+  const scr = detectScreenBounds(map);
+
+  const scrW = scr.x1 - scr.x0 + 1;
+  const scrH = scr.y1 - scr.y0 + 1;
+  const scrAspect = scrW / Math.max(1, scrH);
+
+  // Case 1: Very wide strip (e.g. cropped horizontal row of 6 icons)
+  if (scrAspect > 2.4) {
+    return {
+      cols: 6,
+      rows: 1,
+      x: scr.x0 / sw,
+      y: scr.y0 / sh,
+      w: scrW / sw,
+      h: scrH / sh,
+      autoLabel: '横1列6体を自動検出',
+    };
+  }
+
+  // Compute local sprite-foreground energy (colorful or high-edge pixels relative to screen's modal background)
+  const buckets = new Map();
+  for (let y = scr.y0; y <= scr.y1; y += 2) {
+    for (let x = scr.x0; x <= scr.x1; x += 2) {
+      const i = (y * sw + x) * 4;
+      const key = ((data[i] >> 4) << 8) | ((data[i + 1] >> 4) << 4) | (data[i + 2] >> 4);
+      let acc = buckets.get(key);
+      if (!acc) {
+        acc = [0, 0, 0, 0];
+        buckets.set(key, acc);
+      }
+      acc[0]++;
+      acc[1] += data[i];
+      acc[2] += data[i + 1];
+      acc[3] += data[i + 2];
+    }
+  }
+  const topBgs = [...buckets.values()]
+    .sort((a, b) => b[0] - a[0])
+    .slice(0, 2)
+    .map((v) => [v[1] / v[0], v[2] / v[0], v[3] / v[0]]);
+
+  const fg = new Float32Array(sw * sh);
+  for (let y = scr.y0; y <= scr.y1; y++) {
+    for (let x = scr.x0; x <= scr.x1; x++) {
+      const p = y * sw + x;
+      const i = p * 4;
+      let minD = 999;
+      for (const bg of topBgs) {
+        const d = Math.abs(data[i] - bg[0]) + Math.abs(data[i + 1] - bg[1]) + Math.abs(data[i + 2] - bg[2]);
+        if (d < minD) minD = d;
+      }
+      fg[p] = minD >= 42 ? Math.min(255, minD * 0.55 + sat[p] * 0.35 + edge[p] * 0.45) : edge[p] * 0.25;
+    }
+  }
+
+  // Case 2: Portrait close-up of 6 vertical icons (e.g. user photographed only the opponent column)
+  const searchRightHalf = scrAspect >= 1.15;
+  const searchX0 = searchRightHalf ? Math.floor(scr.x0 + scrW * 0.48) : scr.x0;
+  const searchX1 = scr.x1;
+  const searchW = Math.max(8, searchX1 - searchX0 + 1);
+
+  // Find the vertical span [bestY0..bestY1] and horizontal band [bestX0..bestX1]
+  // where 6 equally spaced vertical slots ALL contain strong sprite foreground blobs!
+  let bestScore = -1;
+  let bestBox = {
+    x: (scr.x0 + (searchRightHalf ? scrW * 0.58 : scrW * 0.10)) / sw,
+    y: (scr.y0 + scrH * 0.12) / sh,
+    w: (searchRightHalf ? scrW * 0.30 : scrW * 0.80) / sw,
+    h: (scrH * 0.78) / sh,
+  };
+
+  // Candidate column widths & heights inside detected screen
+  const candWidths = searchRightHalf
+    ? [Math.round(scrW * 0.22), Math.round(scrW * 0.28), Math.round(scrW * 0.35)]
+    : [Math.round(scrW * 0.55), Math.round(scrW * 0.75), Math.round(scrW * 0.90)];
+
+  const candHeights = [
+    Math.round(scrH * 0.66),
+    Math.round(scrH * 0.76),
+    Math.round(scrH * 0.86),
+  ];
+
+  // Build 2D integral image of fg for O(1) box sums
+  const stride = sw + 1;
+  const integ = new Float64Array((sw + 1) * (sh + 1));
+  for (let y = 0; y < sh; y++) {
+    let rowSum = 0;
+    for (let x = 0; x < sw; x++) {
+      rowSum += fg[y * sw + x];
+      integ[(y + 1) * stride + (x + 1)] = integ[y * stride + (x + 1)] + rowSum;
+    }
+  }
+  const boxMean = (x0, y0, x1, y1) => {
+    const cx0 = Math.max(0, Math.min(sw, x0));
+    const cy0 = Math.max(0, Math.min(sh, y0));
+    const cx1 = Math.max(cx0 + 1, Math.min(sw, x1));
+    const cy1 = Math.max(cy0 + 1, Math.min(sh, y1));
+    const sum =
+      integ[cy1 * stride + cx1] -
+      integ[cy0 * stride + cx1] -
+      integ[cy1 * stride + cx0] +
+      integ[cy0 * stride + cx0];
+    return sum / ((cx1 - cx0) * (cy1 - cy0));
+  };
+
+  for (const bw of candWidths) {
+    if (bw < 8) continue;
+    const stepX = Math.max(2, Math.floor(searchW / 14));
+    for (let cx = searchX0; cx + bw <= searchX1 + 1; cx += stepX) {
+      for (const bh of candHeights) {
+        if (bh < 24) continue;
+        const stepY = Math.max(2, Math.floor(scrH / 16));
+        for (let cy = scr.y0; cy + bh <= scr.y1 + 1; cy += stepY) {
+          // Evaluate 6 vertical sub-slots: all 6 should have strong foreground energy & similar balance
+          const cellH = bh / 6;
+          let minSlot = Infinity;
+          let sumSlot = 0;
+          let sumCenterBoost = 0;
+
+          for (let s = 0; s < 6; s++) {
+            const sy0 = Math.round(cy + s * cellH);
+            const sy1 = Math.round(cy + (s + 1) * cellH);
+            const padY = Math.max(1, Math.round(cellH * 0.14));
+            const padX = Math.max(1, Math.round(bw * 0.10));
+            const inner = boxMean(cx + padX, sy0 + padY, cx + bw - padX, sy1 - padY);
+            const border = boxMean(cx, sy0, cx + bw, sy0 + padY);
+            if (inner < minSlot) minSlot = inner;
+            sumSlot += inner;
+            sumCenterBoost += Math.max(0, inner - border * 0.7);
+          }
+
+          const avgSlot = sumSlot / 6;
+          // Reward high minimum-slot energy (ensures ALL 6 slots contain a Pokémon, not 4 + blank!)
+          // and penalize overly tall/wide empty margins
+          const score = minSlot * 0.55 + avgSlot * 0.25 + (sumCenterBoost / 6) * 0.20;
+          if (score > bestScore) {
+            bestScore = score;
+            bestBox = {
+              x: cx / sw,
+              y: cy / sh,
+              w: bw / sw,
+              h: bh / sh,
+            };
+          }
+        }
+      }
+    }
+  }
+
+  return {
+    cols: 1,
+    rows: 6,
+    ...bestBox,
+    autoLabel: searchRightHalf
+      ? '画面内の相手6体エリアを自動検出しました（ズレたら写真上をなぞって調整可）'
+      : '縦6体エリアを自動検出しました（ズレたら写真上をなぞって調整可）',
+  };
+}
+
+/* ==========================================================================
+   Perceptual HOME 3D Sprite Signature Extraction & Matching
+   ========================================================================== */
 
 function rgbToHsvDeg(r, g, b) {
   const mx = Math.max(r, g, b);
@@ -148,14 +391,11 @@ function colorBinIndex(r, g, b) {
   return 11;
 }
 
-/**
- * Extract foreground Pokémon signature from a cropped slot ImageData by estimating
- * background color around the slot perimeter and isolating high-contrast interior pixels.
- */
 function extractSlotSignature(imageData) {
   const { width: w, height: h, data } = imageData;
   if (w < 8 || h < 8) return null;
 
+  // Detect top 3 dominant flat (low-gradient) UI background colors
   const buckets = new Map();
   let flatSamples = 0;
   for (let y = 0; y < h; y += 2) {
@@ -169,7 +409,7 @@ function extractSlotSignature(imageData) {
       const b = data[idx + 2];
       const grad = Math.abs(r - data[idx2]) + Math.abs(g - data[idx2 + 1]) + Math.abs(b - data[idx2 + 2]);
       flatSamples++;
-      if (grad < 20) {
+      if (grad < 22) {
         const key = ((r >> 4) << 8) | ((g >> 4) << 4) | (b >> 4);
         let acc = buckets.get(key);
         if (!acc) {
@@ -227,10 +467,9 @@ function extractSlotSignature(imageData) {
     }
   }
 
-  // Fallback if uniform crop: take central 60% ellipse
   if (fgLums.length < 16) {
-    for (let y = Math.floor(h * 0.2); y < Math.ceil(h * 0.8); y++) {
-      for (let x = Math.floor(w * 0.2); x < Math.ceil(w * 0.8); x++) {
+    for (let y = Math.floor(h * 0.22); y < Math.ceil(h * 0.78); y++) {
+      for (let x = Math.floor(w * 0.22); x < Math.ceil(w * 0.78); x++) {
         const p = y * w + x;
         const idx = p * 4;
         mask[p] = 1;
@@ -245,10 +484,10 @@ function extractSlotSignature(imageData) {
   ys.sort((a, b) => a - b);
   fgLums.sort((a, b) => a - b);
 
-  const x0 = xs[Math.floor(xs.length * 0.03)] ?? 0;
-  const x1 = Math.max(x0 + 1, xs[Math.floor(xs.length * 0.97)] ?? w - 1);
-  const y0 = ys[Math.floor(ys.length * 0.03)] ?? 0;
-  const y1 = Math.max(y0 + 1, ys[Math.floor(ys.length * 0.97)] ?? h - 1);
+  const x0 = xs[Math.floor(xs.length * 0.02)] ?? 0;
+  const x1 = Math.max(x0 + 1, xs[Math.floor(xs.length * 0.98)] ?? w - 1);
+  const y0 = ys[Math.floor(ys.length * 0.02)] ?? 0;
+  const y1 = Math.max(y0 + 1, ys[Math.floor(ys.length * 0.98)] ?? h - 1);
   const scale = Math.max(90, fgLums[Math.floor(fgLums.length * 0.85)] || 200);
 
   const hist = new Float64Array(12);
@@ -301,8 +540,7 @@ function extractSlotSignature(imageData) {
   return out;
 }
 
-function scoreSignatureSimilarity(sigA, sigB, usageRank = 300) {
-  // 1. 12-bin Histogram Cosine Similarity (0..1)
+function scoreSignatureSimilarity(sigA, sigB, usageRank = 200) {
   let dot = 0;
   let nA = 0;
   let nB = 0;
@@ -313,17 +551,14 @@ function scoreSignatureSimilarity(sigA, sigB, usageRank = 300) {
   }
   const histSim = dot / (Math.sqrt(nA * nB) || 1);
 
-  // 2. 3x3 Spatial RGB + Fill Similarity (0..1)
   let spDiffSum = 0;
   for (let i = 12; i < 48; i++) {
     spDiffSum += Math.abs(sigA[i] - sigB[i]);
   }
   const spatialSim = Math.max(0, 1 - spDiffSum / (36 * 65));
+  const prior = usageRank > 0 && usageRank <= 150 ? Math.max(0, 1 - usageRank / 165) : 0;
 
-  // 3. Gentle SV Meta Usage Prior (helps common ranked Pokémon beat obscure lookalikes without blocking rare picks)
-  const prior = Math.max(0, 1 - Math.min(260, usageRank) / 280);
-
-  return 0.52 * histSim + 0.40 * spatialSim + 0.08 * prior;
+  return 0.50 * histSim + 0.38 * spatialSim + 0.12 * prior;
 }
 
 export function computeSlotBoxes(canvasWidth, canvasHeight, region) {
@@ -350,9 +585,6 @@ export function computeSlotBoxes(canvasWidth, canvasHeight, region) {
   return boxes;
 }
 
-/**
- * Instant (<35ms) 6-Slot Visual Matching on Canvas with Species Clause deduplication
- */
 export function matchSixSlotsVisually({ canvas, region, sigs, dexPokemon, rankMap }) {
   const ctx = canvas.getContext('2d', { willReadFrequently: true });
   const boxes = computeSlotBoxes(canvas.width, canvas.height, region);
@@ -366,7 +598,6 @@ export function matchSixSlotsVisually({ canvas, region, sigs, dexPokemon, rankMa
     const imgData = ctx.getImageData(b.x, b.y, b.w, b.h);
     const slotSig = extractSlotSignature(imgData);
 
-    // Render small thumbnail dataURL for the slot crop UI
     const tc = document.createElement('canvas');
     tc.width = 76;
     tc.height = Math.max(44, Math.round((76 * b.h) / Math.max(1, b.w)));
@@ -378,14 +609,13 @@ export function matchSixSlotsVisually({ canvas, region, sigs, dexPokemon, rankMa
       for (const [pid, refSig] of sigEntries) {
         const pInfo = dexPokemon[pid];
         if (!pInfo) continue;
-        const rnk = rankMap.get(pid) ?? 320;
+        const rnk = rankMap.get(pid) ?? 0;
         const sc = scoreSignatureSimilarity(slotSig, refSig, rnk);
         scored.push({ id: pid, num: pInfo.num, score: sc });
       }
       scored.sort((a, b) => b.score - a.score);
     }
 
-    // Pick top 1 obeying Species Clause (distinct National Dex num), plus top 5 distinct-species candidates
     const candidates = [];
     const candNums = new Set();
     let bestId = null;
@@ -402,10 +632,7 @@ export function matchSixSlotsVisually({ canvas, region, sigs, dexPokemon, rankMa
       }
     }
 
-    if (!bestId) {
-      bestId = candidates[0] || 'pikachu';
-    }
-    // Ensure bestId is first in candidates
+    if (!bestId) bestId = candidates[0] || 'koraidon';
     const orderedCands = [bestId, ...candidates.filter((c) => c !== bestId)].slice(0, 5);
 
     slots.push({
@@ -414,7 +641,6 @@ export function matchSixSlotsVisually({ canvas, region, sigs, dexPokemon, rankMa
       cropUrl,
       pickedId: bestId,
       candidates: orderedCands,
-      method: 'visual',
     });
   }
 
@@ -422,14 +648,13 @@ export function matchSixSlotsVisually({ canvas, region, sigs, dexPokemon, rankMa
 }
 
 /* ==========================================================================
-   Progressive Enhancement: In-Browser Japanese OCR (Tesseract.js CDN, No API Key)
-   Reads printed Japanese Pokémon names when present (Rental Cards / Team Screens)
+   Progressive Local Japanese OCR (Tesseract.js CDN, Zero API Key)
    ========================================================================== */
 
 function normalizeOcrKana(str) {
   return String(str || '')
     .normalize('NFKC')
-    .replace(/[\u3041-\u3096]/g, (ch) => String.fromCharCode(ch.charCodeAt(0) + 0x60)) // Hiragana -> Katakana
+    .replace(/[\u3041-\u3096]/g, (ch) => String.fromCharCode(ch.charCodeAt(0) + 0x60))
     .replace(/[一ー―─━ｰ]/g, 'ー')
     .replace(/口/g, 'ロ')
     .replace(/力/g, 'カ')
@@ -498,8 +723,6 @@ async function getOcrWorker() {
 
 export async function detectPokemonNamesViaLocalOcr(canvas, dexPokemon, rankMap) {
   const worker = await getOcrWorker();
-
-  // Build high-contrast grayscale canvas for crisp Japanese text extraction
   const ocrCanvas = document.createElement('canvas');
   ocrCanvas.width = canvas.width;
   ocrCanvas.height = canvas.height;
@@ -511,14 +734,12 @@ export async function detectPokemonNamesViaLocalOcr(canvas, dexPokemon, rankMap)
   const lines = data?.lines || [];
   if (!lines.length) return [];
 
-  // Build normalized lookup list (preferring higher-usage forms when baseJa matches, e.g., バドレックス -> 黒馬, ウーラオス -> 連撃)
   const candidatesPool = Object.values(dexPokemon)
     .map((p) => ({
       id: p.id,
       num: p.num,
       kata: normalizeOcrKana(p.baseJa || p.ja.replace(/\(.*\)/, '')),
-      fullKata: normalizeOcrKana(p.ja),
-      rank: rankMap.get(p.id) ?? 9999,
+      rank: rankMap.get(p.id) || 9999,
     }))
     .filter((p) => p.kata.length >= 3)
     .sort((a, b) => a.rank - b.rank);
@@ -543,7 +764,6 @@ export async function detectPokemonNamesViaLocalOcr(canvas, dexPokemon, rankMap)
         }
         continue;
       }
-      // Sliding window fuzzy bigram similarity
       const L = cand.kata.length;
       if (cleanLine.length >= L - 1) {
         for (let start = 0; start <= Math.max(0, cleanLine.length - L + 1); start++) {
@@ -558,24 +778,16 @@ export async function detectPokemonNamesViaLocalOcr(canvas, dexPokemon, rankMap)
     }
 
     if (bestMatch) {
-      hits.push({
-        id: bestMatch.id,
-        num: bestMatch.num,
-        score: bestScore,
-        cx,
-        cy,
-      });
+      hits.push({ id: bestMatch.id, num: bestMatch.num, score: bestScore, cx, cy });
     }
   }
 
-  // If >6 Pokémon names detected across full 16:9 screen (e.g. Left=My 6, Right=Opponent 6), prefer right half!
   let filtered = hits;
   const rightHalfHits = hits.filter((h) => h.cx >= canvas.width * 0.45);
   if (hits.length > 6 && rightHalfHits.length >= 3) {
     filtered = rightHalfHits;
   }
 
-  // Sort top-to-bottom, left-to-right and deduplicate by National Dex num
   filtered.sort((a, b) => (Math.abs(a.cy - b.cy) > canvas.height * 0.07 ? a.cy - b.cy : a.cx - b.cx));
   const unique = [];
   const seenNums = new Set();
