@@ -2130,13 +2130,53 @@ function wireGlobalControls() {
     showToast('現在の相手編成を履歴に保存しました');
   });
 
-  document.getElementById('btn-clear-opp-all')?.addEventListener('click', () => {
+  const performClearOppTeam = () => {
     state.oppTeam = [null, null, null, null, null, null];
     state.oppIdx = 0;
     state.currentPhoto = null;
     saveOppTeam();
     renderAll();
     openPokemonPicker('opp', 0);
+  };
+
+  document.getElementById('btn-clear-opp-all')?.addEventListener('click', () => {
+    const filled = state.oppTeam.filter(Boolean);
+    if (!filled.length) {
+      performClearOppTeam();
+      return;
+    }
+    const modal = document.getElementById('modal-confirm-clear');
+    const preview = document.getElementById('confirm-clear-preview');
+    if (preview) {
+      preview.innerHTML = filled
+        .map((f) => {
+          const p = state.dex.pokemon[f.id];
+          if (!p) return '';
+          return `<span class="confirm-team-chip"><img src="${spriteUrl(p)}" alt="${escapeHtml(p.ja)}" />${escapeHtml(p.ja)}</span>`;
+        })
+        .join('');
+    }
+    if (modal) modal.hidden = false;
+  });
+
+  document.getElementById('btn-confirm-clear-cancel')?.addEventListener('click', () => {
+    const modal = document.getElementById('modal-confirm-clear');
+    if (modal) modal.hidden = true;
+  });
+
+  document.getElementById('btn-confirm-clear-save')?.addEventListener('click', () => {
+    recordCurrentOpponentToHistory('新規作成前に保存', state.currentPhoto?.thumbDataUrl || null);
+    const modal = document.getElementById('modal-confirm-clear');
+    if (modal) modal.hidden = true;
+    performClearOppTeam();
+    showToast('前の相手編成を履歴に保存してから新規作成しました');
+  });
+
+  document.getElementById('btn-confirm-clear-exec')?.addEventListener('click', () => {
+    const modal = document.getElementById('modal-confirm-clear');
+    if (modal) modal.hidden = true;
+    performClearOppTeam();
+    showToast('相手編成をクリアしました');
   });
 
   document.getElementById('btn-close-photo-strip')?.addEventListener('click', () => {

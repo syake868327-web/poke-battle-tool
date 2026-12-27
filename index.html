@@ -286,6 +286,25 @@
     </div>
   </div>
 
+  <!-- Modal 5: Confirm Before Clearing Current Opponent Team -->
+  <div class="modal-backdrop modal-top" id="modal-confirm-clear" hidden>
+    <div class="modal-panel confirm-panel" role="alertdialog" aria-modal="true" aria-labelledby="confirm-clear-title" aria-describedby="confirm-clear-desc">
+      <div class="modal-head">
+        <h2 class="modal-title" id="confirm-clear-title">⚠️ 現在の相手編成を消してもいいですか？</h2>
+        <button type="button" class="close-btn" id="btn-close-confirm-clear" data-close-modal="modal-confirm-clear" aria-label="閉じる">✕</button>
+      </div>
+      <p class="confirm-desc" id="confirm-clear-desc">
+        作成した相手の編成は保存されずに消去されます。必要であれば先に履歴へ保存してから新規作成できます。
+      </p>
+      <div class="confirm-team-preview" id="confirm-clear-preview"></div>
+      <div class="confirm-actions">
+        <button type="button" class="btn-secondary" id="btn-confirm-clear-cancel">キャンセル</button>
+        <button type="button" class="btn-save-clear" id="btn-confirm-clear-save">💾 保存してから新規</button>
+        <button type="button" class="btn-primary" id="btn-confirm-clear-exec">🗑️ 保存せず消す</button>
+      </div>
+    </div>
+  </div>
+
   <!-- Floating Toast Feedback -->
   <div id="toast-msg" class="toast-msg" role="status" aria-live="polite" hidden></div>
 
