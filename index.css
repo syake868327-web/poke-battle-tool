@@ -1148,6 +1148,354 @@ img {
 .my-slot-ko.warn { background: var(--accent-amber-soft); color: var(--accent-amber); }
 .my-slot-ko.good { background: var(--accent-emerald-soft); color: var(--accent-emerald); }
 
+/* 1-Tap Battle Party Switcher Strip (Up to 6 Registered Parties) */
+.party-switch-bar {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  margin-bottom: 6px;
+  overflow-x: auto;
+  padding-bottom: 2px;
+  scrollbar-width: thin;
+}
+
+.party-tab-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 26px;
+  padding: 0 9px;
+  border-radius: 99px;
+  background: var(--bg-subtle);
+  border: 1px solid var(--border-subtle);
+  color: var(--ink-secondary);
+  font-size: 0.71rem;
+  font-weight: 800;
+  white-space: nowrap;
+  flex-shrink: 0;
+  transition: border-color 0.12s ease, background 0.12s ease;
+}
+
+.party-tab-btn:hover {
+  border-color: var(--border-strong);
+}
+
+.party-tab-btn.active {
+  background: var(--accent-cyan-soft);
+  border-color: var(--accent-cyan);
+  color: var(--accent-cyan);
+}
+
+.party-tab-btn.add-new {
+  border-style: dashed;
+  color: var(--ink-muted);
+}
+
+.party-tab-num {
+  font-size: 0.65rem;
+  opacity: 0.85;
+}
+
+/* 6-Party Manager Cards inside #modal-myteam */
+.party-cards-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 7px;
+  margin-bottom: 12px;
+}
+
+@media (max-width: 600px) {
+  .party-cards-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+.party-slot-card {
+  padding: 7px 8px;
+  border-radius: var(--radius-sm);
+  background: var(--bg-subtle);
+  border: 1.5px solid var(--border-subtle);
+  text-align: left;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  min-width: 0;
+  transition: border-color 0.12s ease, background 0.12s ease;
+}
+
+.party-slot-card:hover {
+  border-color: var(--border-strong);
+}
+
+.party-slot-card.active {
+  border-color: var(--accent-cyan);
+  background: var(--accent-cyan-soft);
+  box-shadow: 0 0 0 1px var(--accent-cyan);
+}
+
+.party-slot-card.unregistered {
+  border-style: dashed;
+  align-items: center;
+  justify-content: center;
+  min-height: 68px;
+  color: var(--ink-muted);
+  font-size: 0.75rem;
+  font-weight: 800;
+}
+
+.party-card-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px;
+  min-width: 0;
+}
+
+.party-card-badge {
+  font-size: 0.63rem;
+  font-weight: 900;
+  padding: 1px 5px;
+  border-radius: 4px;
+  background: var(--bg-control);
+  color: var(--ink-secondary);
+  flex-shrink: 0;
+}
+
+.party-slot-card.active .party-card-badge {
+  background: var(--accent-cyan);
+  color: #ffffff;
+}
+
+.party-card-name {
+  font-size: 0.74rem;
+  font-weight: 800;
+  color: var(--ink-primary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  flex: 1;
+  min-width: 0;
+}
+
+.party-card-sprites {
+  display: grid;
+  grid-template-columns: repeat(6, minmax(0, 1fr));
+  gap: 1px;
+  align-items: center;
+}
+
+.party-card-sprites img {
+  width: 100%;
+  max-width: 28px;
+  height: 24px;
+  object-fit: contain;
+  margin: 0 auto;
+}
+
+.party-toolbar {
+  padding: 9px 10px;
+  border-radius: var(--radius-sm);
+  background: var(--bg-subtle);
+  border: 1px solid var(--border-subtle);
+  margin-bottom: 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.party-name-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.party-name-input {
+  flex: 1;
+  min-width: 150px;
+  height: 34px;
+  padding: 0 10px;
+  border-radius: var(--radius-xs);
+  border: 1.5px solid var(--border-strong);
+  background: var(--bg-surface);
+  font-size: 0.84rem;
+  font-weight: 800;
+}
+
+.party-name-input:focus {
+  outline: none;
+  border-color: var(--accent-cyan);
+}
+
+.party-actions-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+  align-items: center;
+}
+
+.party-inline-confirm {
+  padding: 8px 10px;
+  border-radius: var(--radius-xs);
+  background: var(--accent-red-soft);
+  border: 1px solid var(--accent-red);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+  font-size: 0.76rem;
+  font-weight: 800;
+  color: var(--accent-red);
+}
+
+.party-io-box {
+  padding: 9px 10px;
+  border-radius: var(--radius-xs);
+  background: var(--bg-surface);
+  border: 1px solid var(--border-strong);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.party-io-textarea {
+  width: 100%;
+  min-height: 92px;
+  padding: 7px 9px;
+  border-radius: var(--radius-xs);
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-subtle);
+  color: var(--ink-primary);
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 0.72rem;
+  resize: vertical;
+}
+
+.my-slot-tera-row {
+  display: flex;
+  align-items: center;
+  gap: 3px;
+  font-size: 0.6rem;
+  font-weight: 800;
+  color: var(--ink-muted);
+  max-width: 100%;
+}
+
+.my-slot-tera-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 2px;
+  transform: rotate(45deg);
+  background: var(--tc, #94a3b8);
+  flex-shrink: 0;
+}
+
+.myedit-ev-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  flex-wrap: wrap;
+  margin-bottom: 5px;
+}
+
+.myedit-ev-preset-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin-bottom: 7px;
+}
+
+.party-analysis-details {
+  margin-top: 10px;
+  padding: 8px 10px;
+  border-radius: var(--radius-sm);
+  background: var(--bg-subtle);
+  border: 1px solid var(--border-subtle);
+}
+
+.party-analysis-details summary {
+  cursor: pointer;
+  font-size: 0.78rem;
+  font-weight: 800;
+  color: var(--ink-secondary);
+  user-select: none;
+}
+
+.speed-tier-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+  margin-top: 7px;
+}
+
+.speed-tier-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 3px 7px;
+  border-radius: 6px;
+  background: var(--bg-surface);
+  border: 1px solid var(--border-subtle);
+  font-size: 0.71rem;
+  font-weight: 800;
+}
+
+.speed-tier-chip img {
+  width: 20px;
+  height: 20px;
+  object-fit: contain;
+}
+
+.weakness-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+  margin-top: 6px;
+}
+
+.weak-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 7px;
+  border-radius: 6px;
+  font-size: 0.7rem;
+  font-weight: 800;
+}
+
+.weak-badge.danger {
+  background: var(--accent-red-soft);
+  color: var(--accent-red);
+  border: 1px solid rgba(225, 29, 72, 0.28);
+}
+
+.weak-badge.safe {
+  background: var(--accent-emerald-soft);
+  color: var(--accent-emerald);
+  border: 1px solid rgba(5, 150, 105, 0.28);
+}
+
+.reg-tera-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 7px;
+  border-radius: 99px;
+  font-size: 0.68rem;
+  font-weight: 800;
+  background: var(--bg-surface);
+  border: 1.5px solid var(--tc, var(--border-strong));
+  color: var(--ink-primary);
+  white-space: nowrap;
+}
+
+.reg-tera-toggle.active {
+  background: var(--tc, var(--accent-cyan));
+  color: #ffffff;
+}
+
 /* Active Move Bar */
 .active-move-bar {
   margin-top: 11px;

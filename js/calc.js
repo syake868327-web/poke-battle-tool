@@ -27,7 +27,7 @@ export const TYPE_JA = {
 export const ALL_TYPES = Object.keys(TYPE_JA);
 
 // Attacking type -> Defending type multiplier (only non-1x entries listed)
-const TYPE_CHART = {
+export const TYPE_CHART = {
   normal:   { rock: 0.5, ghost: 0, steel: 0.5 },
   fire:     { fire: 0.5, water: 0.5, grass: 2, ice: 2, bug: 2, rock: 0.5, dragon: 0.5, steel: 2 },
   water:    { fire: 2, water: 0.5, grass: 0.5, ground: 2, rock: 2, dragon: 0.5 },

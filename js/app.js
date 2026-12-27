@@ -6,6 +6,7 @@
 import {
   TYPE_JA,
   ALL_TYPES,
+  TYPE_CHART,
   NATURES,
   STAT_KEYS,
   parseSpread,
@@ -27,9 +28,11 @@ import {
 } from './vision.js';
 
 const STORAGE_MY_TEAM = 'pbt_my_team_v2';
+const STORAGE_MY_PARTIES = 'pbt_my_parties_v3';
 const STORAGE_OPP_TEAM = 'pbt_opp_team_v2';
 const STORAGE_HISTORY = 'pbt_battle_history_v2';
 const STORAGE_THEME = 'pbt_theme_v1';
+const MAX_MY_PARTIES = 6;
 
 const SPRITE_BASE = 'https://raw.githubusercontent.com/PokeAPI/sprites/master/sprites/pokemon/';
 const HOME_SPRITE_BASE = 'https://raw.githubusercontent.com/PokeAPI/sprites/master/sprites/pokemon/other/home/';
@@ -95,7 +98,9 @@ const state = {
   oppTeam: [null, null, null, null, null, null],
   oppIdx: 0,
 
-  myTeam: [],
+  myParties: [], // Array of MAX_MY_PARTIES (6): { name, registered, team: Fighter[6] }
+  activePartyIdx: 0,
+  myTeam: [],    // Always references state.myParties[state.activePartyIdx].team
   myIdx: 0,
 
   direction: 'def',
@@ -114,6 +119,7 @@ const state = {
   history: [],
 
   // Scanner state (100% client-side, zero API key)
+  scanTarget: 'opp', // 'opp' | 'my-party'
   scanSession: null, // { canvas, thumbDataUrl, visionDataUrl, presetKey, region, slots, ocrOverrides }
 
   // Picker state
@@ -123,6 +129,8 @@ const state = {
   pickerRenderedCount: 0,
 
   editingMySlot: 0,
+  myEditorShowIo: false,
+  myEditorConfirmDelete: false,
   mobTab: 'stats',
 };
 
@@ -212,6 +220,8 @@ function createFighterFromStats(pokeId) {
   if (ability === 'intrepidsword') defaultRanks[1] = 1;
   if (ability === 'dauntlessshield') defaultRanks[2] = 1;
 
+  const regTera = st?.tera?.[0]?.[0] || 'none';
+
   return {
     id: pokeId,
     nature,
@@ -220,6 +230,7 @@ function createFighterFromStats(pokeId) {
     item,
     ability,
     tera: 'none',
+    regTera,
     ranks: defaultRanks,
     burned: false,
     paralyzed: false,
@@ -228,6 +239,45 @@ function createFighterFromStats(pokeId) {
     moves,
     defaultAtkMove: atkMoves[0] || moves[0] || 'terablast',
   };
+}
+
+function cloneFighter(f) {
+  if (!f) return null;
+  return {
+    ...f,
+    evs: Array.isArray(f.evs) ? [...f.evs] : [0, 0, 0, 0, 0, 0],
+    ivs: Array.isArray(f.ivs) ? [...f.ivs] : [31, 31, 31, 31, 31, 31],
+    ranks: Array.isArray(f.ranks) ? [...f.ranks] : [0, 0, 0, 0, 0, 0],
+    moves: Array.isArray(f.moves) ? [...f.moves] : [],
+    regTera: f.regTera || 'none',
+  };
+}
+
+function hydrateFighter(raw) {
+  if (!raw || !state.dex.pokemon[raw.id]) return null;
+  const base = createFighterFromStats(raw.id);
+  return {
+    ...base,
+    ...raw,
+    evs: Array.isArray(raw.evs) && raw.evs.length === 6 ? raw.evs.map((n) => Math.max(0, Math.min(252, Number(n) || 0))) : base.evs,
+    ivs: Array.isArray(raw.ivs) && raw.ivs.length === 6 ? raw.ivs.map((n) => Math.max(0, Math.min(31, Number(n) ?? 31))) : base.ivs,
+    ranks: Array.isArray(raw.ranks) && raw.ranks.length === 6 ? [...raw.ranks] : [0, 0, 0, 0, 0, 0],
+    moves: Array.isArray(raw.moves) && raw.moves.length ? raw.moves.filter((m) => state.dex.moves[m]).slice(0, 4) : base.moves,
+    regTera: raw.regTera || (raw.tera && raw.tera !== 'none' ? raw.tera : base.regTera),
+  };
+}
+
+function createDefaultMyTeam(slotIndex = 0) {
+  const templates = [
+    ['miraidon', 'landorustherian', 'urshifurapidstrike', 'chienpao', 'ursalunabloodmoon', 'fluttermane'],
+    ['koraidon', 'calyrexshadow', 'tinglu', 'fluttermane', 'dondozo', 'gliscor'],
+    ['calyrexshadow', 'zaciancrowned', 'urshifurapidstrike', 'tinglu', 'dragonite', 'gholdengo'],
+    ['kyogre', 'archaludon', 'tornadus', 'chienpao', 'landorustherian', 'ogerponhearthflame'],
+    ['terapagos', 'hooh', 'dondozo', 'tinglu', 'gliscor', 'alomomola'],
+    ['calyrexice', 'miraidon', 'ursalunabloodmoon', 'mimikyu', 'ogerponwellspring', 'incineroar'],
+  ];
+  const ids = templates[slotIndex % templates.length].map((id) => (state.dex.pokemon[id] ? id : 'koraidon'));
+  return ids.map((id) => createFighterFromStats(id));
 }
 
 function applyQuickPreset(fighter, presetKey) {
@@ -251,6 +301,18 @@ function applyQuickPreset(fighter, presetKey) {
   } else if (presetKey === 'maxSpe') {
     fighter.nature = isPhys ? 'Jolly' : 'Timid';
     fighter.evs = isPhys ? [4, 252, 0, 0, 0, 252] : [4, 0, 0, 252, 0, 252];
+  } else if (presetKey === 'as252') {
+    fighter.nature = 'Jolly';
+    fighter.evs = [4, 252, 0, 0, 0, 252];
+  } else if (presetKey === 'cs252') {
+    fighter.nature = 'Timid';
+    fighter.evs = [4, 0, 0, 252, 0, 252];
+  } else if (presetKey === 'ha252') {
+    fighter.nature = 'Adamant';
+    fighter.evs = [252, 252, 4, 0, 0, 0];
+  } else if (presetKey === 'hc252') {
+    fighter.nature = 'Modest';
+    fighter.evs = [252, 0, 4, 252, 0, 0];
   } else if (presetKey === 'zero') {
     fighter.nature = 'Hardy';
     fighter.evs = [0, 0, 0, 0, 0, 0];
@@ -272,26 +334,60 @@ function loadPersistedTeams() {
     if (Array.isArray(rawH)) state.history = rawH;
   } catch {}
 
-  let loadedMy = null;
+  let loadedParties = null;
+  let loadedActiveIdx = 0;
   try {
-    const rawMy = JSON.parse(localStorage.getItem(STORAGE_MY_TEAM) || 'null');
-    if (Array.isArray(rawMy) && rawMy.length === 6 && rawMy.every((x) => x && state.dex.pokemon[x.id])) {
-      loadedMy = rawMy;
+    const rawP = JSON.parse(localStorage.getItem(STORAGE_MY_PARTIES) || 'null');
+    if (rawP && Array.isArray(rawP.parties) && rawP.parties.length === MAX_MY_PARTIES) {
+      loadedParties = rawP.parties.map((pt, idx) => {
+        const reg = Boolean(pt?.registered);
+        const rawTeam = Array.isArray(pt?.team) ? pt.team.map(hydrateFighter) : [];
+        const validTeam = rawTeam.length === 6 && rawTeam.every(Boolean) ? rawTeam : null;
+        return {
+          name: String(pt?.name || `パーティ ${idx + 1}`).slice(0, 24),
+          registered: reg && Boolean(validTeam),
+          team: validTeam || createDefaultMyTeam(idx),
+        };
+      });
+      if (!loadedParties.some((p) => p.registered)) {
+        loadedParties[0].registered = true;
+      }
+      loadedActiveIdx = Math.max(0, Math.min(MAX_MY_PARTIES - 1, Number(rawP.activeIdx) || 0));
+      if (!loadedParties[loadedActiveIdx].registered) {
+        loadedActiveIdx = loadedParties.findIndex((p) => p.registered);
+      }
     }
   } catch {}
 
-  if (loadedMy) {
-    state.myTeam = loadedMy;
+  if (loadedParties) {
+    state.myParties = loadedParties;
+    state.activePartyIdx = Math.max(0, loadedActiveIdx);
   } else {
-    const sampleMyIds = ['miraidon', 'landorustherian', 'urshifurapidstrike', 'chienpao', 'ursalunabloodmoon', 'fluttermane'];
-    state.myTeam = sampleMyIds.map((id) => createFighterFromStats(id));
+    // Seamless backward migration from single-party v2 storage into Party 1!
+    let migratedTeam = null;
+    try {
+      const rawMy = JSON.parse(localStorage.getItem(STORAGE_MY_TEAM) || 'null');
+      if (Array.isArray(rawMy) && rawMy.length === 6) {
+        const hyd = rawMy.map(hydrateFighter);
+        if (hyd.every(Boolean)) migratedTeam = hyd;
+      }
+    } catch {}
+
+    state.myParties = Array.from({ length: MAX_MY_PARTIES }, (_, idx) => ({
+      name: idx === 0 ? 'メイン構築' : `パーティ ${idx + 1}`,
+      registered: idx === 0,
+      team: idx === 0 ? (migratedTeam || createDefaultMyTeam(0)) : createDefaultMyTeam(idx),
+    }));
+    state.activePartyIdx = 0;
   }
+
+  state.myTeam = state.myParties[state.activePartyIdx].team;
 
   let loadedOpp = null;
   try {
     const rawOpp = JSON.parse(localStorage.getItem(STORAGE_OPP_TEAM) || 'null');
     if (Array.isArray(rawOpp) && rawOpp.length === 6) {
-      loadedOpp = rawOpp.map((x) => (x && state.dex.pokemon[x.id] ? x : null));
+      loadedOpp = rawOpp.map((x) => (x && state.dex.pokemon[x.id] ? hydrateFighter(x) : null));
     }
   } catch {}
 
@@ -308,7 +404,34 @@ function loadPersistedTeams() {
 }
 
 function saveMyTeam() {
-  try { localStorage.setItem(STORAGE_MY_TEAM, JSON.stringify(state.myTeam)); } catch {}
+  if (state.myParties[state.activePartyIdx]) {
+    state.myParties[state.activePartyIdx].team = state.myTeam;
+    state.myParties[state.activePartyIdx].registered = true;
+  }
+  try {
+    localStorage.setItem(
+      STORAGE_MY_PARTIES,
+      JSON.stringify({ activeIdx: state.activePartyIdx, parties: state.myParties })
+    );
+    localStorage.setItem(STORAGE_MY_TEAM, JSON.stringify(state.myTeam));
+  } catch {}
+}
+
+function switchActiveMyParty(idx) {
+  if (idx < 0 || idx >= MAX_MY_PARTIES) return;
+  const target = state.myParties[idx];
+  if (!target) return;
+  if (!target.registered) {
+    target.registered = true;
+  }
+  state.activePartyIdx = idx;
+  state.myTeam = target.team;
+  state.myIdx = 0;
+  state.editingMySlot = 0;
+  state.myEditorConfirmDelete = false;
+  syncDefaultMoves();
+  saveMyTeam();
+  renderAll();
 }
 
 function saveOppTeam() {
@@ -863,6 +986,25 @@ function renderRightCalcPane() {
       ? `<span style="color:var(--ink-muted);font-weight:800;">いまひとつ (${res.typeMult}倍)</span>`
       : '';
 
+  const registeredCount = state.myParties.filter((p) => p.registered).length;
+  const partyTabsHtml = state.myParties
+    .map((pt, idx) => {
+      if (!pt.registered) return '';
+      const active = idx === state.activePartyIdx;
+      return `
+        <button type="button" class="party-tab-btn ${active ? 'active' : ''}" data-switch-party="${idx}" title="PT${idx + 1}: ${escapeHtml(pt.name)}">
+          <span class="party-tab-num">PT${idx + 1}</span>
+          <span>${escapeHtml(pt.name)}</span>
+        </button>
+      `;
+    })
+    .join('');
+
+  const addPartyPillHtml =
+    registeredCount < MAX_MY_PARTIES
+      ? `<button type="button" class="party-tab-btn add-new" id="btn-quick-add-party" title="新しいマイパーティを登録（最大6個）">＋ PT追加 (${registeredCount}/${MAX_MY_PARTIES})</button>`
+      : '';
+
   container.innerHTML = `
     <div class="dir-switch" role="tablist" aria-label="計算方向の切り替え">
       <button type="button" class="dir-btn def-mode ${isDefMode ? 'active' : ''}" id="btn-dir-def">
@@ -896,9 +1038,13 @@ function renderRightCalcPane() {
     </div>
 
     <div class="my-dock-section">
-      <div class="sec-head" style="margin:8px 0 5px;">
+      <div class="sec-head" style="margin:8px 0 4px;">
         <h3 class="sec-title">🟦 自分のパーティ（${isDefMode ? '全員の被ダメ同時表示' : 'タップで攻撃役切替'}）</h3>
-        <button type="button" class="mini-pill" id="btn-edit-my-team">✏️ マイPT編集</button>
+        <button type="button" class="mini-pill" id="btn-edit-my-team">✏️ 6PT管理・編集</button>
+      </div>
+      <div class="party-switch-bar" role="tablist" aria-label="登録済みマイパーティ切替">
+        ${partyTabsHtml}
+        ${addPartyPillHtml}
       </div>
       <div class="my-dock-grid">${myDockHtml}</div>
     </div>
@@ -1030,6 +1176,11 @@ function renderFighterAdjustCard(side, fighter, pDex, isAttacker) {
     })
     .join('');
 
+  const regTeraBtn =
+    side === 'my' && fighter.regTera && fighter.regTera !== 'none'
+      ? `<button type="button" class="reg-tera-toggle t-${fighter.regTera} ${fighter.tera === fighter.regTera ? 'active' : ''}" id="btn-toggle-my-reg-tera" title="登録済みテラスタイプを1タップでON/OFF">💎 ${TYPE_JA[fighter.regTera]}</button>`
+      : '';
+
   return `
     <div class="fighter-card">
       <div class="fighter-card-head">
@@ -1056,7 +1207,8 @@ function renderFighterAdjustCard(side, fighter, pDex, isAttacker) {
       </div>
       <div style="margin-top:7px;display:flex;justify-content:space-between;align-items:center;gap:6px;flex-wrap:wrap;">
         <span style="font-size:0.7rem;color:var(--ink-muted);font-weight:700;">実数値 ${stats.join('-')}</span>
-        <div style="display:flex;gap:4px;">
+        <div style="display:flex;gap:4px;flex-wrap:wrap;align-items:center;">
+          ${regTeraBtn}
           <button type="button" class="mini-pill ${fighter.burned ? 'active' : ''}" data-burn-${side}>火傷</button>
           <button type="button" class="mini-pill ${fighter.paralyzed ? 'active' : ''}" data-para-${side}>麻痺</button>
           <button type="button" class="mini-pill ${fighter.tailwind ? 'active' : ''}" data-tw-${side}>追風</button>
@@ -1108,6 +1260,31 @@ function wireRightPaneEvents(container, opp, my, isDefMode) {
   document.getElementById('btn-dir-atk')?.addEventListener('click', () => {
     state.direction = 'atk';
     syncDefaultMoves();
+    renderAll();
+  });
+
+  container.querySelectorAll('[data-switch-party]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const pIdx = Number(btn.getAttribute('data-switch-party'));
+      if (pIdx !== state.activePartyIdx) {
+        switchActiveMyParty(pIdx);
+        showToast(`PT${pIdx + 1}「${state.myParties[pIdx].name}」に切替しました`);
+      }
+    });
+  });
+
+  document.getElementById('btn-quick-add-party')?.addEventListener('click', () => {
+    const emptyIdx = state.myParties.findIndex((p) => !p.registered);
+    if (emptyIdx >= 0) {
+      switchActiveMyParty(emptyIdx);
+    }
+    openMyTeamModal();
+  });
+
+  document.getElementById('btn-toggle-my-reg-tera')?.addEventListener('click', () => {
+    if (!my.regTera || my.regTera === 'none') return;
+    my.tera = my.tera === my.regTera ? 'none' : my.regTera;
+    saveMyTeam();
     renderAll();
   });
 
@@ -1655,9 +1832,45 @@ function renderScanSlotsList() {
   });
 }
 
+function openCameraScanner(target = 'opp') {
+  state.scanTarget = target;
+  const titleEl = document.getElementById('camera-modal-title');
+  const confirmEl = document.getElementById('btn-confirm-scan');
+  if (target === 'my-party') {
+    const pt = state.myParties[state.activePartyIdx];
+    if (titleEl) titleEl.textContent = `📷 写真からマイPT${state.activePartyIdx + 1}「${pt?.name || ''}」へ6体を読取`;
+    if (confirmEl) confirmEl.textContent = `✅ この6体をマイPT${state.activePartyIdx + 1}へ登録`;
+  } else {
+    if (titleEl) titleEl.textContent = '📷 写真・ライブカメラから相手6体を読取（APIキー不要）';
+    if (confirmEl) confirmEl.textContent = '✅ この6体で確定してダメ計へ';
+  }
+  const modal = document.getElementById('modal-camera');
+  if (modal) modal.hidden = false;
+}
+
 function applyScannedSlotsToOpponentTeam() {
   const sess = state.scanSession;
   if (!sess) return;
+
+  if (state.scanTarget === 'my-party') {
+    const nextMy = state.myTeam.map((f, i) => {
+      const sl = sess.slots[i];
+      if (sl && state.dex.pokemon[sl.pickedId]) {
+        return createFighterFromStats(sl.pickedId);
+      }
+      return f || createFighterFromStats('koraidon');
+    });
+    state.myParties[state.activePartyIdx].team = nextMy;
+    state.myParties[state.activePartyIdx].registered = true;
+    state.myTeam = nextMy;
+    state.myIdx = 0;
+    state.editingMySlot = 0;
+    syncDefaultMoves();
+    saveMyTeam();
+    renderAll();
+    return;
+  }
+
   const nextOpp = [null, null, null, null, null, null];
   sess.slots.slice(0, 6).forEach((sl, i) => {
     if (state.dex.pokemon[sl.pickedId]) {
@@ -1680,11 +1893,124 @@ function applyScannedSlotsToOpponentTeam() {
 }
 
 /* ==========================================================================
-   My Party 6-Pokémon Registration & Editor Modal
+   My Party 6-Slot Manager, Teambuilder, Speed & Weakness Analyzer
    ========================================================================== */
+
+const ABILITY_DEF_OVERRIDES = {
+  levitate: { ground: 0 },
+  eartheater: { ground: 0 },
+  flashfire: { fire: 0 },
+  wellbakedbody: { fire: 0 },
+  waterabsorb: { water: 0 },
+  stormdrain: { water: 0 },
+  dryskin: { water: 0, fire: 1.25 },
+  voltabsorb: { electric: 0 },
+  lightningrod: { electric: 0 },
+  motordrive: { electric: 0 },
+  sapsipper: { grass: 0 },
+  purifyingsalt: { ghost: 0.5 },
+  thickfat: { fire: 0.5, ice: 0.5 },
+  heatproof: { fire: 0.5 },
+};
+
+function computeDefensiveMultiplierForType(atkType, defTypes, ability) {
+  const row = TYPE_CHART[atkType] || {};
+  let mult = 1;
+  for (const dt of defTypes || []) {
+    if (row[dt] !== undefined) mult *= row[dt];
+  }
+  const abMod = ABILITY_DEF_OVERRIDES[ability]?.[atkType];
+  if (abMod !== undefined) mult *= abMod;
+  return mult;
+}
+
+function analyzePartySummary(team) {
+  const speedList = team
+    .map((f, idx) => {
+      const d = state.dex.pokemon[f.id];
+      if (!d) return null;
+      const stats = computeStatsLv50(d.bs, f.evs, f.ivs, f.nature, d.id);
+      const baseSpe = stats[5];
+      const effSpe = f.item === 'choicescarf' ? Math.floor(baseSpe * 1.5) : baseSpe;
+      return {
+        idx,
+        dex: d,
+        baseSpe,
+        effSpe,
+        isScarf: f.item === 'choicescarf',
+      };
+    })
+    .filter(Boolean)
+    .sort((a, b) => b.effSpe - a.effSpe);
+
+  const atkTypes = ALL_TYPES.filter((t) => t !== 'stellar');
+  const weakAlerts = [];
+  const strongResists = [];
+
+  for (const t of atkTypes) {
+    let weakCount = 0;
+    let immuneCount = 0;
+    let resistCount = 0;
+    for (const f of team) {
+      const d = state.dex.pokemon[f.id];
+      if (!d) continue;
+      const m = computeDefensiveMultiplierForType(t, d.types, f.ability);
+      if (m > 1) weakCount++;
+      else if (m === 0) immuneCount++;
+      else if (m < 1) resistCount++;
+    }
+    if (weakCount >= 3) {
+      weakAlerts.push({ type: t, weakCount });
+    }
+    if (immuneCount >= 1 || resistCount >= 3) {
+      strongResists.push({ type: t, immuneCount, resistCount });
+    }
+  }
+
+  weakAlerts.sort((a, b) => b.weakCount - a.weakCount);
+  return { speedList, weakAlerts, strongResists };
+}
+
+function formatPartyAsReadableText(party) {
+  const lines = [`【${party.name}】`];
+  party.team.forEach((f, idx) => {
+    const d = state.dex.pokemon[f.id];
+    if (!d) return;
+    const spread = formatSpreadJa({ nature: f.nature, evs: f.evs });
+    const tera = f.regTera && f.regTera !== 'none' ? TYPE_JA[f.regTera] : 'なし';
+    const ivNote = [f.ivs?.[1] === 0 ? 'A0' : '', f.ivs?.[5] === 0 ? 'S0' : ''].filter(Boolean).join('/');
+    const mvStr = (f.moves || [])
+      .map((m) => state.dex.moves[m]?.ja || m)
+      .filter(Boolean)
+      .join(' / ');
+    lines.push(
+      `${idx + 1}. ${d.ja} @${itemJa(f.item)} | 特性:${abilityJa(f.ability)} | テラス:${tera} | ${spread}${ivNote ? ` (${ivNote})` : ''} | ${mvStr}`
+    );
+  });
+  return lines.join('\n');
+}
+
+function buildCompactPartyJson(party) {
+  return JSON.stringify({
+    v: 3,
+    name: party.name,
+    team: party.team.map((f) => ({
+      id: f.id,
+      nature: f.nature,
+      evs: f.evs,
+      ivs: f.ivs,
+      item: f.item,
+      ability: f.ability,
+      regTera: f.regTera || 'none',
+      moves: f.moves || [],
+    })),
+  });
+}
 
 function openMyTeamModal() {
   state.editingMySlot = state.myIdx;
+  state.myEditorShowIo = false;
+  state.myEditorConfirmDelete = false;
   const modal = document.getElementById('modal-myteam');
   if (!modal) return;
   modal.hidden = false;
@@ -1695,13 +2021,91 @@ function renderMyTeamEditor() {
   const container = document.getElementById('myteam-editor-body');
   if (!container) return;
 
+  const activeParty = state.myParties[state.activePartyIdx];
+  const registeredCount = state.myParties.filter((p) => p.registered).length;
+
+  // 1. 6-Party Slot Cards Grid
+  const partyCardsHtml = state.myParties
+    .map((pt, idx) => {
+      const isAct = idx === state.activePartyIdx;
+      if (!pt.registered) {
+        return `
+          <button type="button" class="party-slot-card unregistered" data-select-party="${idx}">
+            <span>＋ PT${idx + 1} を新規登録</span>
+          </button>
+        `;
+      }
+      const miniSprites = pt.team
+        .map((f) => {
+          const pd = state.dex.pokemon[f.id];
+          return pd ? `<img src="${spriteUrl(pd)}" alt="${escapeHtml(pd.ja)}" />` : '';
+        })
+        .join('');
+      return `
+        <button type="button" class="party-slot-card ${isAct ? 'active' : ''}" data-select-party="${idx}">
+          <div class="party-card-top">
+            <span class="party-card-badge">PT${idx + 1}</span>
+            <span class="party-card-name">${escapeHtml(pt.name)}</span>
+          </div>
+          <div class="party-card-sprites">${miniSprites}</div>
+        </button>
+      `;
+    })
+    .join('');
+
+  // Duplicate target options (all 6 slots except current)
+  const dupOpts = state.myParties
+    .map((pt, idx) => {
+      if (idx === state.activePartyIdx) return '';
+      const suffix = pt.registered ? `(${pt.name}へ上書)` : '(空き枠へ複製)';
+      return `<option value="${idx}">PT${idx + 1} ${escapeHtml(suffix)}</option>`;
+    })
+    .join('');
+
+  // Inline delete confirmation banner
+  const deleteConfirmHtml = state.myEditorConfirmDelete
+    ? `
+      <div class="party-inline-confirm">
+        <span>⚠️ PT${state.activePartyIdx + 1}「${escapeHtml(activeParty.name)}」を${registeredCount > 1 ? '削除' : '初期化'}してもいいですか？</span>
+        <div style="display:flex;gap:5px;">
+          <button type="button" class="mini-pill" id="btn-party-del-cancel">キャンセル</button>
+          <button type="button" class="mini-pill" id="btn-party-del-confirm" style="background:var(--accent-red);color:#fff;border-color:var(--accent-red);">消去する</button>
+        </div>
+      </div>
+    `
+    : '';
+
+  // Optional Export / Import Backup Box
+  const ioBoxHtml = state.myEditorShowIo
+    ? `
+      <div class="party-io-box">
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;flex-wrap:wrap;">
+          <span style="font-size:0.74rem;font-weight:800;">📋 PT${state.activePartyIdx + 1} のバックアップ・共有データ</span>
+          <div style="display:flex;gap:5px;flex-wrap:wrap;">
+            <button type="button" class="mini-pill" id="btn-party-copy-text">📝 日本語メモをコピー</button>
+            <button type="button" class="mini-pill" id="btn-party-copy-json">💾 復元用コードをコピー</button>
+          </div>
+        </div>
+        <textarea id="party-io-textarea" class="party-io-textarea" placeholder="ここに復元用コード(JSON)を貼り付けて「読み込む」を押すと、このPT枠へ復元できます">${escapeHtml(buildCompactPartyJson(activeParty))}</textarea>
+        <div style="display:flex;justify-content:flex-end;gap:6px;">
+          <button type="button" class="mini-pill" id="btn-party-import-json" style="background:var(--accent-cyan);color:#fff;border-color:var(--accent-cyan);">📥 このコードを読み込む</button>
+        </div>
+      </div>
+    `
+    : '';
+
+  // 2. Active Party 6-Pokémon Slot Tabs (with registered Tera gem!)
   const slotTabs = state.myTeam
     .map((f, idx) => {
       const p = state.dex.pokemon[f.id];
+      const rt = f.regTera && f.regTera !== 'none' ? f.regTera : '';
       return `
         <button type="button" class="my-slot ${idx === state.editingMySlot ? 'active' : ''}" data-edit-myslot="${idx}">
           <img class="my-slot-sprite" src="${spriteUrl(p)}" alt="${escapeHtml(p.ja)}" />
           <span class="my-slot-name">${escapeHtml(p.ja.replace(/\(.*\)/, ''))}</span>
+          <span class="my-slot-tera-row">
+            ${rt ? `<span class="my-slot-tera-dot t-${rt}"></span><span>${TYPE_JA[rt].slice(0, 3)}</span>` : '<span>-</span>'}
+          </span>
         </button>
       `;
     })
@@ -1711,6 +2115,8 @@ function renderMyTeamEditor() {
   const pDex = state.dex.pokemon[cur.id];
   const st = state.statMap.get(cur.id);
   const stats = computeStatsLv50(pDex.bs, cur.evs, cur.ivs, cur.nature, pDex.id);
+  const totalEv = cur.evs.reduce((a, b) => a + b, 0);
+  const remEv = 508 - totalEv;
 
   const moveSelects = [0, 1, 2, 3]
     .map((mIdx) => {
@@ -1726,7 +2132,10 @@ function renderMyTeamEditor() {
     .join('');
 
   const natOpts = Object.entries(NATURES)
-    .map(([k, v]) => `<option value="${k}" ${cur.nature === k ? 'selected' : ''}>${v.ja}</option>`)
+    .map(([k, v]) => {
+      const hint = v.plus >= 0 ? `(${STAT_KEYS[v.plus]}↑${STAT_KEYS[v.minus]}↓)` : '(無補正)';
+      return `<option value="${k}" ${cur.nature === k ? 'selected' : ''}>${v.ja} ${hint}</option>`;
+    })
     .join('');
 
   const itemPool = new Set(['none', cur.item, ...(st?.items || []).map(([i]) => i), ...COMMON_COMP_ITEMS]);
@@ -1741,33 +2150,137 @@ function renderMyTeamEditor() {
     .map((ab) => `<option value="${ab}" ${cur.ability === ab ? 'selected' : ''}>${escapeHtml(abilityJa(ab))}</option>`)
     .join('');
 
+  const regTeraOpts = [
+    `<option value="none" ${!cur.regTera || cur.regTera === 'none' ? 'selected' : ''}>未設定</option>`,
+    ...ALL_TYPES.map((t) => `<option value="${t}" ${cur.regTera === t ? 'selected' : ''}>${TYPE_JA[t]}</option>`),
+  ].join('');
+
+  const evPresetBtns = [
+    ['stat1', '統計1位'],
+    ['as252', '陽気AS'],
+    ['cs252', '臆病CS'],
+    ['ha252', '意地HA'],
+    ['hc252', '控めHC'],
+    ['hb', 'HB特化'],
+    ['hd', 'HD特化'],
+    ['zero', '0リセット'],
+  ]
+    .map(([k, lbl]) => `<button type="button" class="mini-pill ${cur.presetKey === k ? 'active' : ''}" data-myedit-preset="${k}">${lbl}</button>`)
+    .join('');
+
+  const isA0 = cur.ivs?.[1] === 0;
+  const isS0 = cur.ivs?.[5] === 0;
+
+  // 3. Party-wide Speed Tiers & Defensive Coverage Analysis
+  const analysis = analyzePartySummary(state.myTeam);
+  const speedHtml = analysis.speedList
+    .map(
+      (item) => `
+        <span class="speed-tier-chip">
+          <img src="${spriteUrl(item.dex)}" alt="${escapeHtml(item.dex.ja)}" />
+          <span>${escapeHtml(item.dex.ja.replace(/\(.*\)/, ''))}</span>
+          <strong style="color:var(--accent-cyan);">S${item.effSpe}</strong>
+          ${item.isScarf ? '<span style="font-size:0.64rem;color:var(--ink-muted);">(スカーフ)</span>' : ''}
+        </span>
+      `
+    )
+    .join('');
+
+  const weakHtml = analysis.weakAlerts.length
+    ? analysis.weakAlerts
+        .map(
+          (w) => `
+            <span class="weak-badge danger">
+              <span class="type-pill t-${w.type}" style="padding:1px 5px;font-size:0.64rem;">${TYPE_JA[w.type]}</span>
+              弱点 ×${w.weakCount}
+            </span>
+          `
+        )
+        .join('')
+    : `<span style="font-size:0.74rem;font-weight:700;color:var(--accent-emerald);">✅ 3体以上が一貫する弱点タイプはありません</span>`;
+
+  const resistHtml = analysis.strongResists
+    .slice(0, 8)
+    .map(
+      (r) => `
+        <span class="weak-badge safe">
+          <span class="type-pill t-${r.type}" style="padding:1px 5px;font-size:0.64rem;">${TYPE_JA[r.type]}</span>
+          ${r.immuneCount ? `無効${r.immuneCount}` : `半減${r.resistCount}`}
+        </span>
+      `
+    )
+    .join('');
+
   container.innerHTML = `
-    <div class="my-dock-grid" style="margin-bottom:12px;">${slotTabs}</div>
+    <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px;gap:6px;">
+      <span style="font-size:0.76rem;font-weight:800;color:var(--ink-secondary);">登録パーティ一覧（${registeredCount} / ${MAX_MY_PARTIES} 構築）</span>
+      <span style="font-size:0.7rem;font-weight:700;color:var(--ink-muted);">タップで切替・空き枠タップで新規登録</span>
+    </div>
+    <div class="party-cards-grid">${partyCardsHtml}</div>
+
+    <div class="party-toolbar">
+      <div class="party-name-row">
+        <span class="party-card-badge" style="background:var(--accent-cyan);color:#fff;font-size:0.72rem;padding:3px 7px;">PT${state.activePartyIdx + 1}</span>
+        <input type="text" id="myedit-party-name" class="party-name-input" maxlength="24" value="${escapeHtml(activeParty.name)}" placeholder="構築名（例: ミライ構築 / コライ黒バド）" />
+      </div>
+      <div class="party-actions-row">
+        <button type="button" class="mini-pill" id="btn-party-scan-photo" title="写真・カメラから自分の6体を読み込む">📷 写真から読込</button>
+        <button type="button" class="mini-pill" id="btn-party-copy-opp" title="現在表示中の相手6体をこのPTへコピー">📥 相手6体を取込</button>
+        <select class="ctrl-select" id="sel-party-duplicate" style="width:auto;height:26px;font-size:0.7rem;padding:0 6px;" aria-label="別枠へ複製">
+          <option value="">📑 別枠へ複製...</option>
+          ${dupOpts}
+        </select>
+        <button type="button" class="mini-pill ${state.myEditorShowIo ? 'active' : ''}" id="btn-party-toggle-io">📋 共有/復元</button>
+        <button type="button" class="mini-pill" id="btn-party-ask-delete" style="color:var(--accent-red);">🗑️ ${registeredCount > 1 ? 'このPTを削除' : '初期化'}</button>
+      </div>
+      ${deleteConfirmHtml}
+      ${ioBoxHtml}
+    </div>
+
+    <div class="my-dock-grid" style="margin-bottom:10px;">${slotTabs}</div>
+
     <div style="padding:12px;border-radius:10px;background:var(--bg-subtle);border:1px solid var(--border-subtle);">
       <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:10px;flex-wrap:wrap;">
         <div style="display:flex;align-items:center;gap:8px;">
-          <img src="${spriteUrl(pDex)}" alt="${escapeHtml(pDex.ja)}" style="width:44px;height:44px;" />
+          <img src="${spriteUrl(pDex)}" alt="${escapeHtml(pDex.ja)}" style="width:44px;height:44px;object-fit:contain;" />
           <div>
-            <strong style="font-size:1rem;">${escapeHtml(pDex.ja)}</strong>
+            <strong style="font-size:1rem;">${state.editingMySlot + 1}. ${escapeHtml(pDex.ja)}</strong>
             <div style="font-size:0.74rem;color:var(--ink-muted);font-weight:700;">実数値: ${stats.join('-')}</div>
           </div>
         </div>
-        <button type="button" class="btn-secondary" id="btn-change-my-species" style="height:34px;">🔄 ポケモン変更</button>
+        <div style="display:flex;gap:5px;align-items:center;flex-wrap:wrap;">
+          <button type="button" class="mini-pill" id="btn-my-move-left" ${state.editingMySlot === 0 ? 'disabled style="opacity:0.4;"' : ''} title="1つ左へ移動">◀</button>
+          <button type="button" class="mini-pill" id="btn-my-move-right" ${state.editingMySlot === 5 ? 'disabled style="opacity:0.4;"' : ''} title="1つ右へ移動">▶</button>
+          <button type="button" class="btn-secondary" id="btn-change-my-species" style="height:32px;font-size:0.78rem;">🔄 ポケモン変更</button>
+        </div>
       </div>
 
-      <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(160px,1fr));gap:8px;margin-bottom:10px;">
-        <label style="font-size:0.75rem;font-weight:700;">性格<select class="ctrl-select" style="margin-top:3px;" id="myedit-nature">${natOpts}</select></label>
-        <label style="font-size:0.75rem;font-weight:700;">持ち物<select class="ctrl-select" style="margin-top:3px;" id="myedit-item">${itemOpts}</select></label>
-        <label style="font-size:0.75rem;font-weight:700;">特性<select class="ctrl-select" style="margin-top:3px;" id="myedit-abil">${abilOpts}</select></label>
+      <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(145px,1fr));gap:8px;margin-bottom:10px;">
+        <label style="font-size:0.74rem;font-weight:700;">性格<select class="ctrl-select" style="margin-top:3px;" id="myedit-nature">${natOpts}</select></label>
+        <label style="font-size:0.74rem;font-weight:700;">持ち物<select class="ctrl-select" style="margin-top:3px;" id="myedit-item">${itemOpts}</select></label>
+        <label style="font-size:0.74rem;font-weight:700;">特性<select class="ctrl-select" style="margin-top:3px;" id="myedit-abil">${abilOpts}</select></label>
+        <label style="font-size:0.74rem;font-weight:700;">💎 登録テラス<select class="ctrl-select" style="margin-top:3px;" id="myedit-regtera">${regTeraOpts}</select></label>
       </div>
 
-      <div style="font-size:0.76rem;font-weight:800;margin-bottom:5px;">努力値（H / A / B / C / D / S）</div>
+      <div class="myedit-ev-head">
+        <span style="font-size:0.76rem;font-weight:800;">努力値（H / A / B / C / D / S）</span>
+        <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+          <button type="button" class="mini-pill ${isA0 ? 'active' : ''}" id="btn-myedit-iv-a0" title="イカサマ・混乱対策で攻撃個体値を0にする">A0 ${isA0 ? 'ON' : 'OFF'}</button>
+          <button type="button" class="mini-pill ${isS0 ? 'active' : ''}" id="btn-myedit-iv-s0" title="トリックルーム対策で素早さ個体値を0にする">S0 ${isS0 ? 'ON' : 'OFF'}</button>
+          <span style="font-size:0.72rem;font-weight:800;color:${totalEv > 510 ? 'var(--accent-red)' : 'var(--ink-secondary)'};">
+            合計 ${totalEv}/508（残り ${remEv >= 0 ? remEv : 0}）
+          </span>
+        </div>
+      </div>
+
+      <div class="myedit-ev-preset-row">${evPresetBtns}</div>
+
       <div style="display:grid;grid-template-columns:repeat(6,minmax(0,1fr));gap:5px;margin-bottom:10px;">
         ${STAT_KEYS.map(
           (sk, i) => `
           <label style="font-size:0.71rem;font-weight:800;text-align:center;">
-            ${sk}
-            <input type="number" class="ctrl-input" style="text-align:center;padding:0 2px;" min="0" max="252" step="4" value="${cur.evs[i]}" data-myedit-ev="${i}" />
+            ${sk} (${stats[i]})
+            <input type="number" class="ctrl-input" style="text-align:center;padding:0 2px;margin-top:2px;" min="0" max="252" step="4" value="${cur.evs[i]}" data-myedit-ev="${i}" />
           </label>
         `
         ).join('')}
@@ -1778,13 +2291,209 @@ function renderMyTeamEditor() {
         ${moveSelects}
       </div>
     </div>
+
+    <details class="party-analysis-details">
+      <summary>📊 このパーティの素早さライン・弱点一貫チェックを開く</summary>
+      <div style="margin-top:8px;">
+        <div style="font-size:0.73rem;font-weight:800;color:var(--ink-secondary);">⚡ 素早さ実数値順（スカーフ反映）</div>
+        <div class="speed-tier-list">${speedHtml}</div>
+        <div style="font-size:0.73rem;font-weight:800;color:var(--ink-secondary);margin-top:9px;">🛡️ 一貫しやすい弱点（3体以上が弱点・特性無効考慮）</div>
+        <div class="weakness-chips">${weakHtml}</div>
+        <div style="font-size:0.73rem;font-weight:800;color:var(--ink-secondary);margin-top:9px;">✅ 主な無効・高耐性タイプ</div>
+        <div class="weakness-chips">${resistHtml || '<span style="font-size:0.73rem;color:var(--ink-muted);">なし</span>'}</div>
+      </div>
+    </details>
   `;
 
+  // Wire 6-Party slot card clicks
+  container.querySelectorAll('[data-select-party]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const idx = Number(btn.getAttribute('data-select-party'));
+      const wasNew = !state.myParties[idx].registered;
+      switchActiveMyParty(idx);
+      renderMyTeamEditor();
+      if (wasNew) showToast(`PT${idx + 1} を新規登録しました！`);
+    });
+  });
+
+  // Party rename
+  document.getElementById('myedit-party-name')?.addEventListener('change', (e) => {
+    const clean = e.target.value.trim().slice(0, 24) || `パーティ ${state.activePartyIdx + 1}`;
+    activeParty.name = clean;
+    saveMyTeam();
+    renderMyTeamEditor();
+    renderAll();
+  });
+
+  // Photo scan into this My Party slot
+  document.getElementById('btn-party-scan-photo')?.addEventListener('click', () => {
+    document.getElementById('modal-myteam').hidden = true;
+    openCameraScanner('my-party');
+  });
+
+  // Copy current Opponent 6 into this My Party slot
+  document.getElementById('btn-party-copy-opp')?.addEventListener('click', () => {
+    const validOpp = state.oppTeam.filter(Boolean);
+    if (!validOpp.length) {
+      showToast('取り込める相手ポケモンがありません');
+      return;
+    }
+    const nextTeam = Array.from({ length: 6 }, (_, i) =>
+      state.oppTeam[i] ? cloneFighter(state.oppTeam[i]) : cloneFighter(state.myTeam[i]) || createFighterFromStats('koraidon')
+    );
+    activeParty.team = nextTeam;
+    state.myTeam = nextTeam;
+    state.editingMySlot = 0;
+    state.myIdx = 0;
+    syncDefaultMoves();
+    saveMyTeam();
+    renderMyTeamEditor();
+    renderAll();
+    showToast(`現在の相手6体を PT${state.activePartyIdx + 1} へ取り込みました`);
+  });
+
+  // Duplicate active party to another slot
+  document.getElementById('sel-party-duplicate')?.addEventListener('change', (e) => {
+    const targetIdx = Number(e.target.value);
+    if (Number.isNaN(targetIdx) || e.target.value === '' || targetIdx === state.activePartyIdx) return;
+    state.myParties[targetIdx] = {
+      name: `${activeParty.name.slice(0, 18)} (複製)`,
+      registered: true,
+      team: activeParty.team.map(cloneFighter),
+    };
+    switchActiveMyParty(targetIdx);
+    renderMyTeamEditor();
+    showToast(`PT${targetIdx + 1} へ複製しました`);
+  });
+
+  // Toggle Export/Import box
+  document.getElementById('btn-party-toggle-io')?.addEventListener('click', () => {
+    state.myEditorShowIo = !state.myEditorShowIo;
+    renderMyTeamEditor();
+  });
+
+  document.getElementById('btn-party-copy-text')?.addEventListener('click', async () => {
+    const txt = formatPartyAsReadableText(activeParty);
+    try {
+      await navigator.clipboard.writeText(txt);
+      showToast('構築メモをクリップボードにコピーしました');
+    } catch {
+      const ta = document.getElementById('party-io-textarea');
+      if (ta) {
+        ta.value = txt;
+        ta.select();
+      }
+      showToast('テキスト欄に出力しました（選択してコピーしてください）');
+    }
+  });
+
+  document.getElementById('btn-party-copy-json')?.addEventListener('click', async () => {
+    const code = buildCompactPartyJson(activeParty);
+    try {
+      await navigator.clipboard.writeText(code);
+      showToast('復元用コードをコピーしました');
+    } catch {
+      const ta = document.getElementById('party-io-textarea');
+      if (ta) {
+        ta.value = code;
+        ta.select();
+      }
+      showToast('復元用コードを表示しました');
+    }
+  });
+
+  document.getElementById('btn-party-import-json')?.addEventListener('click', () => {
+    const rawText = document.getElementById('party-io-textarea')?.value?.trim();
+    if (!rawText) return;
+    try {
+      const parsed = JSON.parse(rawText);
+      const rawTeam = Array.isArray(parsed) ? parsed : parsed.team;
+      if (!Array.isArray(rawTeam) || rawTeam.length !== 6) throw new Error('6体分のデータが見つかりません');
+      const hydrated = rawTeam.map(hydrateFighter);
+      if (!hydrated.every(Boolean)) throw new Error('無効なポケモンIDが含まれています');
+      activeParty.team = hydrated;
+      if (parsed.name) activeParty.name = String(parsed.name).slice(0, 24);
+      activeParty.registered = true;
+      state.myTeam = hydrated;
+      state.myIdx = 0;
+      state.editingMySlot = 0;
+      state.myEditorShowIo = false;
+      syncDefaultMoves();
+      saveMyTeam();
+      renderMyTeamEditor();
+      renderAll();
+      showToast(`PT${state.activePartyIdx + 1} にパーティを読み込みました！`);
+    } catch (err) {
+      showToast(`読込エラー: ${err.message || 'コード形式を確認してください'}`);
+    }
+  });
+
+  // Confirmation-protected delete / reset
+  document.getElementById('btn-party-ask-delete')?.addEventListener('click', () => {
+    state.myEditorConfirmDelete = true;
+    renderMyTeamEditor();
+  });
+
+  document.getElementById('btn-party-del-cancel')?.addEventListener('click', () => {
+    state.myEditorConfirmDelete = false;
+    renderMyTeamEditor();
+  });
+
+  document.getElementById('btn-party-del-confirm')?.addEventListener('click', () => {
+    const curIdx = state.activePartyIdx;
+    state.myEditorConfirmDelete = false;
+    if (registeredCount > 1) {
+      state.myParties[curIdx] = {
+        name: `パーティ ${curIdx + 1}`,
+        registered: false,
+        team: createDefaultMyTeam(curIdx),
+      };
+      const nextActive = state.myParties.findIndex((p) => p.registered);
+      switchActiveMyParty(nextActive >= 0 ? nextActive : 0);
+      renderMyTeamEditor();
+      showToast(`PT${curIdx + 1} を削除しました`);
+    } else {
+      state.myParties[curIdx].team = createDefaultMyTeam(curIdx);
+      state.myParties[curIdx].name = 'メイン構築';
+      state.myTeam = state.myParties[curIdx].team;
+      state.myIdx = 0;
+      state.editingMySlot = 0;
+      syncDefaultMoves();
+      saveMyTeam();
+      renderMyTeamEditor();
+      renderAll();
+      showToast(`PT${curIdx + 1} を初期パーティに戻しました`);
+    }
+  });
+
+  // 6-slot editing inside active party
   container.querySelectorAll('[data-edit-myslot]').forEach((btn) => {
     btn.addEventListener('click', () => {
       state.editingMySlot = Number(btn.getAttribute('data-edit-myslot'));
       renderMyTeamEditor();
     });
+  });
+
+  document.getElementById('btn-my-move-left')?.addEventListener('click', () => {
+    const i = state.editingMySlot;
+    if (i <= 0) return;
+    [state.myTeam[i - 1], state.myTeam[i]] = [state.myTeam[i], state.myTeam[i - 1]];
+    state.editingMySlot = i - 1;
+    state.myIdx = i - 1;
+    saveMyTeam();
+    renderMyTeamEditor();
+    renderAll();
+  });
+
+  document.getElementById('btn-my-move-right')?.addEventListener('click', () => {
+    const i = state.editingMySlot;
+    if (i >= 5) return;
+    [state.myTeam[i + 1], state.myTeam[i]] = [state.myTeam[i], state.myTeam[i + 1]];
+    state.editingMySlot = i + 1;
+    state.myIdx = i + 1;
+    saveMyTeam();
+    renderMyTeamEditor();
+    renderAll();
   });
 
   document.getElementById('btn-change-my-species')?.addEventListener('click', () => {
@@ -1802,12 +2511,46 @@ function renderMyTeamEditor() {
   document.getElementById('myedit-item')?.addEventListener('change', (e) => {
     cur.item = e.target.value;
     saveMyTeam();
+    renderMyTeamEditor();
     renderAll();
   });
 
   document.getElementById('myedit-abil')?.addEventListener('change', (e) => {
     cur.ability = e.target.value;
     saveMyTeam();
+    renderMyTeamEditor();
+    renderAll();
+  });
+
+  document.getElementById('myedit-regtera')?.addEventListener('change', (e) => {
+    cur.regTera = e.target.value;
+    saveMyTeam();
+    renderMyTeamEditor();
+    renderAll();
+  });
+
+  container.querySelectorAll('[data-myedit-preset]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      applyQuickPreset(cur, btn.getAttribute('data-myedit-preset'));
+      saveMyTeam();
+      renderMyTeamEditor();
+      renderAll();
+    });
+  });
+
+  document.getElementById('btn-myedit-iv-a0')?.addEventListener('click', () => {
+    if (!Array.isArray(cur.ivs)) cur.ivs = [31, 31, 31, 31, 31, 31];
+    cur.ivs[1] = cur.ivs[1] === 0 ? 31 : 0;
+    saveMyTeam();
+    renderMyTeamEditor();
+    renderAll();
+  });
+
+  document.getElementById('btn-myedit-iv-s0')?.addEventListener('click', () => {
+    if (!Array.isArray(cur.ivs)) cur.ivs = [31, 31, 31, 31, 31, 31];
+    cur.ivs[5] = cur.ivs[5] === 0 ? 31 : 0;
+    saveMyTeam();
+    renderMyTeamEditor();
     renderAll();
   });
 
@@ -2002,14 +2745,14 @@ function wireGlobalControls() {
   });
 
   document.getElementById('btn-open-camera')?.addEventListener('click', () => {
-    document.getElementById('modal-camera').hidden = false;
+    openCameraScanner('opp');
   });
 
   document.getElementById('btn-reopen-scanner')?.addEventListener('click', () => {
-    document.getElementById('modal-camera').hidden = false;
+    openCameraScanner('opp');
   });
   document.getElementById('photo-thumb')?.addEventListener('click', () => {
-    document.getElementById('modal-camera').hidden = false;
+    openCameraScanner('opp');
   });
 
   document.getElementById('btn-start-live-cam')?.addEventListener('click', startLiveCamera);
@@ -2034,9 +2777,15 @@ function wireGlobalControls() {
 
   document.getElementById('btn-confirm-scan')?.addEventListener('click', () => {
     stopLiveCamera();
-    recordCurrentOpponentToHistory('写真スキャン記録', state.scanSession?.thumbDataUrl || null);
     document.getElementById('modal-camera').hidden = true;
-    showToast('相手編成6体を記録しました！');
+    if (state.scanTarget === 'my-party') {
+      state.scanTarget = 'opp';
+      openMyTeamModal();
+      showToast(`PT${state.activePartyIdx + 1}「${state.myParties[state.activePartyIdx].name}」に6体を登録しました！`);
+    } else {
+      recordCurrentOpponentToHistory('写真スキャン記録', state.scanSession?.thumbDataUrl || null);
+      showToast('相手編成6体を記録しました！');
+    }
   });
 
   // Direct Touch / Mouse Free-Drag Bounding Box on #scan-overlay-canvas
