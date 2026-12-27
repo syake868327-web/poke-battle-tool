@@ -14,7 +14,7 @@ import {
   computeStatsLv50,
   computeEffectiveSpeed,
   calculateDamage,
-} from './calc.js';
+} from './calc.js?v=20261227b';
 
 import {
   LAYOUT_PRESETS,
@@ -25,7 +25,7 @@ import {
   computeSlotBoxes,
   matchSixSlotsVisually,
   detectPokemonNamesViaLocalOcr,
-} from './vision.js';
+} from './vision.js?v=20261227b';
 
 const STORAGE_MY_TEAM = 'pbt_my_team_v2';
 const STORAGE_MY_PARTIES = 'pbt_my_parties_v3';
