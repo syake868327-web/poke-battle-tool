@@ -187,18 +187,18 @@
         </div>
       </div>
 
-      <!-- Live Camera Viewfinder with Real-Time 6-Slot Guide -->
+      <!-- Live Camera Viewfinder with 1:1 Native-Aspect 6-Slot Guide -->
       <div class="live-cam-stage" id="live-cam-stage" hidden>
-        <div class="live-cam-viewport">
+        <div class="live-cam-viewport" id="live-cam-viewport">
           <video id="live-cam-video" class="live-cam-video" autoplay playsinline muted></video>
-          <div class="live-cam-hint">緑の6枠に相手の6体を合わせてシャッターを押してください</div>
-          <div class="live-cam-guide-col" aria-hidden="true">
-            <div class="live-cam-guide-cell">1</div>
-            <div class="live-cam-guide-cell">2</div>
-            <div class="live-cam-guide-cell">3</div>
-            <div class="live-cam-guide-cell">4</div>
-            <div class="live-cam-guide-cell">5</div>
-            <div class="live-cam-guide-cell">6</div>
+          <div class="live-cam-hint">相手の白い6体カード（アイコン＋Lv.50）を緑枠に合わせてシャッター</div>
+          <div class="live-cam-guide-col" id="live-cam-guide-col" aria-hidden="true">
+            <div class="live-cam-guide-cell"><span>1</span><span class="live-cam-guide-lv">Lv.50</span></div>
+            <div class="live-cam-guide-cell"><span>2</span><span class="live-cam-guide-lv">Lv.50</span></div>
+            <div class="live-cam-guide-cell"><span>3</span><span class="live-cam-guide-lv">Lv.50</span></div>
+            <div class="live-cam-guide-cell"><span>4</span><span class="live-cam-guide-lv">Lv.50</span></div>
+            <div class="live-cam-guide-cell"><span>5</span><span class="live-cam-guide-lv">Lv.50</span></div>
+            <div class="live-cam-guide-cell"><span>6</span><span class="live-cam-guide-lv">Lv.50</span></div>
           </div>
         </div>
         <div class="live-cam-bar">

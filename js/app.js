@@ -33,6 +33,7 @@ const STORAGE_THEME = 'pbt_theme_v1';
 
 const SPRITE_BASE = 'https://raw.githubusercontent.com/PokeAPI/sprites/master/sprites/pokemon/';
 const HOME_SPRITE_BASE = 'https://raw.githubusercontent.com/PokeAPI/sprites/master/sprites/pokemon/other/home/';
+const SV_ICON_BASE = 'https://raw.githubusercontent.com/PokeAPI/sprites/master/sprites/pokemon/versions/generation-ix/scarlet-violet/icons/';
 
 const COMMON_COMP_ITEMS = [
   'none',
@@ -1398,6 +1399,7 @@ let dragState = null; // { startX, startY, curX, curY } in normalized 0..1 coord
 
 async function startLiveCamera() {
   const stage = document.getElementById('live-cam-stage');
+  const viewport = document.getElementById('live-cam-viewport');
   const video = document.getElementById('live-cam-video');
   if (!navigator.mediaDevices?.getUserMedia || !video) {
     // Graceful fallback to native camera file picker
@@ -1409,13 +1411,18 @@ async function startLiveCamera() {
     liveCamStream = await navigator.mediaDevices.getUserMedia({
       video: {
         facingMode: { ideal: 'environment' },
-        width: { ideal: 1280 },
-        height: { ideal: 720 },
       },
       audio: false,
     });
     video.srcObject = liveCamStream;
+    const syncOrientation = () => {
+      if (!viewport || !video.videoWidth || !video.videoHeight) return;
+      viewport.classList.toggle('is-landscape', video.videoWidth > video.videoHeight * 1.1);
+    };
+    video.onloadedmetadata = syncOrientation;
+    video.onresize = syncOrientation;
     await video.play();
+    syncOrientation();
     stage.hidden = false;
   } catch (err) {
     showToast('カメラ権限がないため画像選択モードを開きます');
@@ -1542,6 +1549,7 @@ function drawScanOverlayCanvas(previewDragRect = null) {
 
   outCanvas.width = sess.canvas.width;
   outCanvas.height = sess.canvas.height;
+  outCanvas.style.aspectRatio = `${sess.canvas.width} / ${sess.canvas.height}`;
   const ctx = outCanvas.getContext('2d');
   ctx.drawImage(sess.canvas, 0, 0);
 
@@ -1550,19 +1558,42 @@ function drawScanOverlayCanvas(previewDragRect = null) {
     : sess.region;
 
   const boxes = computeSlotBoxes(sess.canvas.width, sess.canvas.height, activeRegion);
-  const lineW = Math.max(3, Math.round(sess.canvas.width / 220));
-  const fontSz = Math.max(16, Math.round(sess.canvas.width / 34));
+  const baseDim = Math.max(sess.canvas.width, sess.canvas.height);
+  const lineW = Math.max(2, Math.round(baseDim / 280));
+  const fontSz = Math.max(15, Math.round(baseDim / 42));
 
   boxes.forEach((b, i) => {
-    ctx.strokeStyle = previewDragRect ? '#38bdf8' : '#22c55e';
-    ctx.lineWidth = lineW;
-    ctx.strokeRect(b.x, b.y, b.w, b.h);
+    if (previewDragRect) {
+      ctx.strokeStyle = '#38bdf8';
+      ctx.lineWidth = lineW;
+      ctx.setLineDash([]);
+      ctx.strokeRect(b.x, b.y, b.w, b.h);
+      ctx.fillStyle = 'rgba(15, 23, 42, 0.85)';
+      ctx.fillRect(b.x, b.y, fontSz * 1.35, fontSz * 1.2);
+      ctx.fillStyle = '#38bdf8';
+      ctx.font = `900 ${fontSz}px sans-serif`;
+      ctx.fillText(String(i + 1), b.x + fontSz * 0.32, b.y + fontSz * 0.95);
+      return;
+    }
 
-    ctx.fillStyle = 'rgba(15, 23, 42, 0.85)';
-    ctx.fillRect(b.x, b.y, fontSz * 1.4, fontSz * 1.25);
-    ctx.fillStyle = previewDragRect ? '#38bdf8' : '#4ade80';
+    // Subtle dashed outline for the 6-row card band
+    ctx.strokeStyle = 'rgba(34, 197, 94, 0.45)';
+    ctx.lineWidth = Math.max(1.5, lineW * 0.7);
+    ctx.setLineDash([6, 4]);
+    ctx.strokeRect(b.x, b.y, b.w, b.h);
+    ctx.setLineDash([]);
+
+    // Crisp bright-green lock-on box directly around the isolated Pokémon icon (excluding Lv.50!)
+    const ib = sess.slots?.[i]?.iconBox || b;
+    ctx.strokeStyle = '#22c55e';
+    ctx.lineWidth = lineW;
+    ctx.strokeRect(ib.x, ib.y, ib.w, ib.h);
+
+    ctx.fillStyle = 'rgba(15, 23, 42, 0.88)';
+    ctx.fillRect(ib.x, Math.max(0, ib.y - fontSz * 0.15), fontSz * 1.3, fontSz * 1.15);
+    ctx.fillStyle = '#4ade80';
     ctx.font = `900 ${fontSz}px sans-serif`;
-    ctx.fillText(String(i + 1), b.x + fontSz * 0.35, b.y + fontSz * 0.98);
+    ctx.fillText(String(i + 1), ib.x + fontSz * 0.3, Math.max(fontSz * 0.85, ib.y + fontSz * 0.85));
   });
 }
 
@@ -1985,14 +2016,20 @@ function wireGlobalControls() {
   document.getElementById('btn-stop-live-cam')?.addEventListener('click', stopLiveCamera);
   document.getElementById('btn-live-shutter')?.addEventListener('click', async () => {
     const video = document.getElementById('live-cam-video');
+    const guideEl = document.getElementById('live-cam-guide-col');
     if (!video || !video.videoWidth) return;
-    // Matches the live viewfinder green 6-slot guide overlay (left:58%, top:7%, width:34%, height:86%)
-    const prepared = captureCanvasFromVideo(video, { x: 0.58, y: 0.07, w: 0.34, h: 0.86 });
+    // Exact 1:1 projection of rendered guide box into native video frame (0px drift on portrait & landscape!)
+    const prepared = captureCanvasFromVideo(video, guideEl);
     stopLiveCamera();
-    await runScannerOnPrepared(prepared, {
-      ...prepared.lockedRegion,
-      autoLabel: 'ライブカメラの緑枠から6体を即時読取しました（ズレたらなぞって調整可）',
-    });
+    await runScannerOnPrepared(
+      prepared,
+      prepared.lockedRegion
+        ? {
+            ...prepared.lockedRegion,
+            autoLabel: 'ライブカメラの緑枠からズレなしで6体を読取しました（アイコン自動切り出し済）',
+          }
+        : null
+    );
   });
 
   document.getElementById('btn-confirm-scan')?.addEventListener('click', () => {
@@ -2051,7 +2088,7 @@ function wireGlobalControls() {
     let rows = state.scanSession.region.rows || 6;
     if (state.scanSession.presetKey === 'auto') {
       if (pixelAspect > 2.2) { cols = 6; rows = 1; }
-      else if (pixelAspect > 0.75) { cols = 2; rows = 3; }
+      else if (pixelAspect > 1.25) { cols = 2; rows = 3; }
       else { cols = 1; rows = 6; }
     }
     state.scanSession.region = { cols, rows, x, y, w, h };
@@ -2120,25 +2157,36 @@ function wireGlobalControls() {
     stopLiveCamera();
     const statusBox = document.getElementById('scan-status-box');
     document.getElementById('scanner-workspace').hidden = false;
-    if (statusBox) statusBox.textContent = '🧪 机の余白あり・オフセンターの実機風サンプル写真を生成中...';
+    if (statusBox) statusBox.textContent = '🧪 SV実機準拠の相手パーティ写真（Lv.50表示あり）を生成中...';
     const sampleIds = ['koraidon', 'chienpao', 'tinglu', 'calyrexshadow', 'miraidon', 'fluttermane'];
     const c = document.createElement('canvas');
     c.width = 1280;
     c.height = 800;
     const ctx = c.getContext('2d');
-    // Dark desk background surrounding an off-center Switch screen!
-    ctx.fillStyle = '#090c12';
+    // Dark desk background surrounding an off-center Switch screen
+    ctx.fillStyle = '#0e121a';
     ctx.fillRect(0, 0, 1280, 800);
-    // Switch screen sits off-center (x=130..1030, y=120..680)
-    const sx = 130, sy = 120, sw = 900, sh = 560;
-    ctx.fillStyle = '#182438';
-    ctx.fillRect(sx, sy, sw, sh);
-    // Left player panel
-    ctx.fillStyle = '#22334d';
-    ctx.fillRect(sx + 40, sy + 70, 340, 440);
-    // Right opponent 6-icon column inside Switch screen (NOT at old fixed 0.60..0.88!)
-    const rx = sx + 540, ry = sy + 64, rw = 260, rh = 444;
-    const cellH = rh / 6;
+    // Switch screen area
+    ctx.fillStyle = '#202a3e';
+    ctx.fillRect(120, 90, 1020, 610);
+    // Left player card (blue header + white body)
+    ctx.fillStyle = '#e8eaee';
+    ctx.fillRect(170, 130, 390, 530);
+    ctx.fillStyle = '#266cc6';
+    ctx.fillRect(170, 130, 390, 55);
+    // Right opponent card (red header + white 6-row body with Lv.50 pills)
+    const ox0 = 640, oy0 = 130, ow = 430, oh = 530;
+    ctx.fillStyle = '#ececf0';
+    ctx.fillRect(ox0, oy0, ow, oh);
+    ctx.fillStyle = '#b9342a';
+    ctx.fillRect(ox0, oy0, ow, 55);
+    ctx.strokeStyle = '#b9342a';
+    ctx.lineWidth = 8;
+    ctx.strokeRect(ox0, oy0, ow, oh);
+
+    const bodyY0 = oy0 + 62;
+    const bodyH = oh - 72;
+    const cellH = bodyH / 6;
 
     await Promise.all(
       sampleIds.map(
@@ -2148,14 +2196,33 @@ function wireGlobalControls() {
             const im = new Image();
             im.crossOrigin = 'anonymous';
             im.onload = () => {
-              const cy0 = Math.round(ry + i * cellH);
-              ctx.fillStyle = '#263752';
-              ctx.fillRect(rx + 6, cy0 + 4, rw - 12, Math.round(cellH) - 8);
-              ctx.drawImage(im, rx + Math.round((rw - 66) / 2), cy0 + Math.round((cellH - 66) / 2), 66, 66);
+              const cy0 = Math.round(bodyY0 + i * cellH);
+              // Subtle row separator line
+              if (i > 0) {
+                ctx.fillStyle = '#d4d6dc';
+                ctx.fillRect(ox0 + 16, cy0, ow - 32, 2);
+              }
+              // Draw SV 2D icon preserving exact aspect ratio
+              const scale = Math.min(72 / im.naturalWidth, 64 / im.naturalHeight);
+              const dw = Math.round(im.naturalWidth * scale);
+              const dh = Math.round(im.naturalHeight * scale);
+              ctx.drawImage(im, ox0 + 34 + Math.round((72 - dw) / 2), cy0 + Math.round((cellH - dh) / 2), dw, dh);
+              // Realistic gray Lv.50 pill + red gender icon (which Left-Blob Isolator strips automatically!)
+              ctx.fillStyle = '#787e86';
+              ctx.beginPath();
+              ctx.roundRect(ox0 + 140, cy0 + Math.round(cellH / 2 - 14), 135, 28, 14);
+              ctx.fill();
+              ctx.fillStyle = '#f8fafc';
+              ctx.font = '700 18px sans-serif';
+              ctx.fillText('Lv.50', ox0 + 184, cy0 + Math.round(cellH / 2 + 6));
+              ctx.fillStyle = '#be3e34';
+              ctx.beginPath();
+              ctx.arc(ox0 + 308, cy0 + Math.round(cellH / 2), 13, 0, Math.PI * 2);
+              ctx.fill();
               resolve();
             };
             im.onerror = () => resolve();
-            im.src = `${HOME_SPRITE_BASE}${p.sprite || p.num}.png`;
+            im.src = `${SV_ICON_BASE}${p.sprite || p.num}.png`;
           })
       )
     );
