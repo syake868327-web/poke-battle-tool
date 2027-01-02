@@ -480,6 +480,7 @@ async function main() {
     speciesNamesCsv,
     movesCsv,
     moveNamesCsv,
+    moveFlavorCsv,
     abilitiesCsv,
     abilityNamesCsv,
     itemsCsv,
@@ -494,6 +495,7 @@ async function main() {
     fetchText('https://raw.githubusercontent.com/PokeAPI/pokeapi/master/data/v2/csv/pokemon_species_names.csv', path.join(cacheDir, 'pokemon_species_names.csv')),
     fetchText('https://raw.githubusercontent.com/PokeAPI/pokeapi/master/data/v2/csv/moves.csv', path.join(cacheDir, 'moves.csv')),
     fetchText('https://raw.githubusercontent.com/PokeAPI/pokeapi/master/data/v2/csv/move_names.csv', path.join(cacheDir, 'move_names.csv')),
+    fetchText('https://raw.githubusercontent.com/PokeAPI/pokeapi/master/data/v2/csv/move_flavor_text.csv', path.join(cacheDir, 'move_flavor_text.csv')),
     fetchText('https://raw.githubusercontent.com/PokeAPI/pokeapi/master/data/v2/csv/abilities.csv', path.join(cacheDir, 'abilities.csv')),
     fetchText('https://raw.githubusercontent.com/PokeAPI/pokeapi/master/data/v2/csv/ability_names.csv', path.join(cacheDir, 'ability_names.csv')),
     fetchText('https://raw.githubusercontent.com/PokeAPI/pokeapi/master/data/v2/csv/items.csv', path.join(cacheDir, 'items.csv')),
@@ -550,10 +552,34 @@ async function main() {
   for (const r of parseCsv(moveNamesCsv)) {
     if (r.local_language_id === '1') moveNumToJa.set(Number(r.move_id), r.name);
   }
+
+  // Official Japanese move descriptions (prefer SV mainline version groups 27/26/25 > SwSh 20 > BDSP 23 > USUM 18; deprioritize Legends 24/30)
+  const VG_PRIORITY = { 27: 100, 26: 99, 25: 98, 22: 92, 21: 91, 20: 90, 23: 85, 18: 80, 17: 78, 16: 75, 15: 74, 14: 70, 11: 68, 24: 20, 30: 15, 31: 12, 32: 10 };
+  const moveNumToDesc = new Map(); // moveId -> { score, text }
+  for (const r of parseCsv(moveFlavorCsv)) {
+    if (r.language_id !== '11' && r.language_id !== '1') continue;
+    const mid = Number(r.move_id);
+    const vg = Number(r.version_group_id);
+    const txt = String(r.flavor_text || '').replace(/\s+/g, ' ').trim();
+    if (!txt) continue;
+    const baseScore = VG_PRIORITY[vg] ?? Math.min(60, vg);
+    const langBonus = r.language_id === '11' ? 500 : 0; // Prefer kanji+kana (11) over all-kana (1)
+    const score = langBonus + baseScore;
+    const prev = moveNumToDesc.get(mid);
+    if (!prev || score > prev.score) {
+      moveNumToDesc.set(mid, { score, text: txt });
+    }
+  }
+
   const moveIdToJa = new Map();
+  const moveIdToDesc = new Map();
   for (const r of parseCsv(movesCsv)) {
-    const ja = moveNumToJa.get(Number(r.id));
-    if (ja) moveIdToJa.set(toId(r.identifier), ja);
+    const mid = Number(r.id);
+    const slug = toId(r.identifier);
+    const ja = moveNumToJa.get(mid);
+    if (ja) moveIdToJa.set(slug, ja);
+    const descObj = moveNumToDesc.get(mid);
+    if (descObj?.text) moveIdToDesc.set(slug, descObj.text);
   }
 
   const abilNumToJa = new Map();
@@ -765,11 +791,108 @@ async function main() {
     return (dexPokemon[a.id]?.num || 9999) - (dexPokemon[b.id]?.num || 9999);
   });
 
-  // Build All Moves dictionary
+  // Build All Moves dictionary (with PP, official SV Japanese descriptions, and structured battle effect tags)
+  const STAT_SHORT_JA = { atk: 'A', def: 'B', spa: 'C', spd: 'D', spe: 'S', accuracy: '命中', evasion: '回避' };
+  const STATUS_JA = { brn: 'やけど', par: 'まひ', psn: 'どく', tox: 'もうどく', slp: 'ねむり', frz: 'こおり' };
+  const VOLATILE_JA = { flinch: 'ひるみ', confusion: 'こんらん' };
+
+  function fmtBoostsJa(boosts, targetPrefix) {
+    if (!boosts) return '';
+    const parts = Object.entries(boosts)
+      .filter(([, v]) => v)
+      .map(([k, v]) => `${STAT_SHORT_JA[k] || k}${v > 0 ? `+${v}` : v}`);
+    return parts.length ? `${targetPrefix}${parts.join('・')}` : '';
+  }
+
+  function extractMoveEffectTags(mv) {
+    const tags = [];
+    if (mv.priority > 0) tags.push(`先制 +${mv.priority}`);
+    else if (mv.priority < 0) tags.push(`後攻 ${mv.priority}`);
+
+    if (mv.willCrit) tags.push('確定急所');
+    else if ((mv.critRatio || 1) >= 2) tags.push('急所に当たりやすい');
+
+    if (Array.isArray(mv.multihit)) tags.push(`${mv.multihit[0]}〜${mv.multihit[1]}回連続`);
+    else if (typeof mv.multihit === 'number') tags.push(`${mv.multihit}回連続`);
+
+    if (mv.recoil) tags.push(`反動 ${mv.recoil[0]}/${mv.recoil[1]}`);
+    if (mv.drain) tags.push(`与ダメの${Math.round((mv.drain[0] / mv.drain[1]) * 100)}%回復`);
+    if (mv.heal) tags.push(`最大HPの${Math.round((mv.heal[0] / mv.heal[1]) * 100)}%回復`);
+    if (mv.ohko) tags.push('一撃必殺');
+    if (mv.selfSwitch) tags.push('攻撃後に交代');
+    if (mv.forceSwitch) tags.push('相手を強制交代');
+    if (mv.breaksProtect) tags.push('まもる貫通');
+    if (mv.flags?.bypasssub) tags.push('みがわり貫通');
+    if (mv.flags?.protect === undefined && mv.category !== 'Status') tags.push('まもる不可');
+
+    // Primary boosts (status moves or guaranteed self-boosts)
+    if (mv.boosts) {
+      const isSelfTarget = ['self', 'allySide', 'allies'].includes(mv.target);
+      const bStr = fmtBoostsJa(mv.boosts, isSelfTarget ? '自分' : '相手');
+      if (bStr) tags.push(bStr);
+    }
+    if (mv.self?.boosts) {
+      const bStr = fmtBoostsJa(mv.self.boosts, '自分');
+      if (bStr) tags.push(bStr);
+    }
+    if (mv.status && STATUS_JA[mv.status]) {
+      tags.push(`相手を${STATUS_JA[mv.status]}`);
+    }
+
+    // Secondary effects with exact probability
+    const secs = Array.isArray(mv.secondaries) ? mv.secondaries : mv.secondary ? [mv.secondary] : [];
+    for (const sec of secs) {
+      if (!sec) continue;
+      const ch = sec.chance ? `${sec.chance}%で` : '';
+      if (sec.status && STATUS_JA[sec.status]) tags.push(`${ch}${STATUS_JA[sec.status]}`);
+      if (sec.volatileStatus && VOLATILE_JA[sec.volatileStatus]) tags.push(`${ch}${VOLATILE_JA[sec.volatileStatus]}`);
+      if (sec.boosts) {
+        const bStr = fmtBoostsJa(sec.boosts, '相手');
+        if (bStr) tags.push(`${ch}${bStr}`);
+      }
+      if (sec.self?.boosts) {
+        const bStr = fmtBoostsJa(sec.self.boosts, '自分');
+        if (bStr) tags.push(`${ch}${bStr}`);
+      }
+    }
+
+    return [...new Set(tags)].slice(0, 6);
+  }
+
+  const EXTRA_MOVE_JA = {
+    visegrip: 'はさむ',
+  };
+  const EXTRA_MOVE_DESC_JA = {
+    visegrip: '大きな ハサミで 相手を 両側から 挟んで 攻撃する。',
+    blazingtorque: 'スターモービル専用技。炎をまとって突進し、30%の確率で相手をやけど状態にする。',
+    combattorque: 'スターモービル専用技。激しい衝撃で攻撃し、30%の確率で相手をまひ状態にする。',
+    magicaltorque: 'スターモービル専用技。不思議な力で攻撃し、30%の確率で相手をこんらん状態にする。',
+    noxioustorque: 'スターモービル専用技。毒をまき散らして攻撃し、30%の確率で相手をどく状態にする。',
+    wickedtorque: 'スターモービル専用技。邪悪なオーラで攻撃し、10%の確率で相手をねむり状態にする。',
+  };
+  const TYPE_JA_MAP = {
+    bug: 'むし', dark: 'あく', dragon: 'ドラゴン', electric: 'でんき', fairy: 'フェアリー',
+    fighting: 'かくとう', fire: 'ほのお', flying: 'ひこう', ghost: 'ゴースト', grass: 'くさ',
+    ground: 'じめん', ice: 'こおり', poison: 'どく', psychic: 'エスパー', rock: 'いわ',
+    steel: 'はがね', water: 'みず',
+  };
+
   const dexMoves = {};
+  let descCount = 0;
   for (const [id, mv] of Object.entries(showdownMoves)) {
     if (mv.isZ || mv.isMax || mv.isNonstandard === 'CAP' || mv.isNonstandard === 'LGPE') continue;
-    const ja = moveIdToJa.get(id) || mv.name;
+    let ja = moveIdToJa.get(id) || EXTRA_MOVE_JA[id] || mv.name;
+    let desc = moveIdToDesc.get(id) || EXTRA_MOVE_DESC_JA[id] || '';
+    if (id.startsWith('hiddenpower') && id.length > 11) {
+      const tSlug = id.slice(11);
+      const tJa = TYPE_JA_MAP[tSlug] || tSlug;
+      ja = `めざめるパワー(${tJa})`;
+      desc = `個体値によってタイプが変わる特殊技（${tJa}タイプ）。`;
+    }
+    if (!desc) desc = mv.shortDesc || '';
+    if (desc) descCount++;
+    const eff = extractMoveEffectTags(mv);
+
     const flags = [];
     if (mv.flags?.contact) flags.push('contact');
     if (mv.flags?.punch) flags.push('punch');
@@ -792,11 +915,15 @@ async function main() {
       cat: mv.category === 'Physical' ? 'P' : mv.category === 'Special' ? 'S' : 'Z',
       bp: mv.basePower || 0,
       acc: mv.accuracy === true ? 101 : mv.accuracy || 0,
+      pp: mv.pp || 0,
       prio: mv.priority || 0,
+      ...(desc ? { desc } : {}),
+      ...(eff.length ? { eff } : {}),
       ...(multihit ? { mh: multihit } : {}),
       ...(flags.length ? { fl: flags } : {}),
     };
   }
+  console.log(`Move Japanese descriptions covered: ${descCount}/${Object.keys(dexMoves).length}`);
 
   const regulationMeta = {
     season: homeData.season,

@@ -14,7 +14,7 @@ import {
   computeStatsLv50,
   computeEffectiveSpeed,
   calculateDamage,
-} from './calc.js?v=20261227b';
+} from './calc.js?v=20270102a';
 
 import {
   LAYOUT_PRESETS,
@@ -25,7 +25,7 @@ import {
   computeSlotBoxes,
   matchSixSlotsVisually,
   detectPokemonNamesViaLocalOcr,
-} from './vision.js?v=20261227b';
+} from './vision.js?v=20270102a';
 
 const STORAGE_MY_TEAM = 'pbt_my_team_v2';
 const STORAGE_MY_PARTIES = 'pbt_my_parties_v3';
@@ -76,15 +76,38 @@ const COMMON_COMP_ITEMS = [
 ];
 
 const BOOST_MOVE_EFFECTS = {
-  swordsdance: { label: '攻撃 +2', changes: [[1, 2]] },
-  nastyplot:   { label: '特攻 +2', changes: [[3, 2]] },
-  dragondance: { label: '攻撃+1 / 素早さ+1', changes: [[1, 1], [5, 1]] },
-  calmmind:    { label: '特攻+1 / 特防+1', changes: [[3, 1], [4, 1]] },
-  bulkup:      { label: '攻撃+1 / 防御+1', changes: [[1, 1], [2, 1]] },
-  irondefense: { label: '防御 +2', changes: [[2, 2]] },
-  agility:     { label: '素早さ +2', changes: [[5, 2]] },
-  trailblaze:  { label: '素早さ +1', changes: [[5, 1]] },
-  flamecharge: { label: '素早さ +1', changes: [[5, 1]] },
+  swordsdance:  { label: '攻撃 +2', changes: [[1, 2]] },
+  nastyplot:    { label: '特攻 +2', changes: [[3, 2]] },
+  tailglow:     { label: '特攻 +3', changes: [[3, 3]] },
+  bellydrum:    { label: '攻撃 +6', changes: [[1, 6]] },
+  dragondance:  { label: 'A+1 / S+1', changes: [[1, 1], [5, 1]] },
+  quiverdance:  { label: 'C+1 / D+1 / S+1', changes: [[3, 1], [4, 1], [5, 1]] },
+  shellsmash:   { label: 'A・C・S+2 / B・D-1', changes: [[1, 2], [3, 2], [5, 2], [2, -1], [4, -1]] },
+  shiftgear:    { label: 'A+1 / S+2', changes: [[1, 1], [5, 2]] },
+  victorydance: { label: 'A+1 / B+1 / S+1', changes: [[1, 1], [2, 1], [5, 1]] },
+  calmmind:     { label: '特攻+1 / 特防+1', changes: [[3, 1], [4, 1]] },
+  bulkup:       { label: '攻撃+1 / 防御+1', changes: [[1, 1], [2, 1]] },
+  coil:         { label: '攻撃+1 / 防御+1', changes: [[1, 1], [2, 1]] },
+  curse:        { label: 'A+1 / B+1 / S-1', changes: [[1, 1], [2, 1], [5, -1]] },
+  irondefense:  { label: '防御 +2', changes: [[2, 2]] },
+  amnesia:      { label: '特防 +2', changes: [[4, 2]] },
+  agility:      { label: '素早さ +2', changes: [[5, 2]] },
+  rockpolish:   { label: '素早さ +2', changes: [[5, 2]] },
+  autotomize:   { label: '素早さ +2', changes: [[5, 2]] },
+  trailblaze:   { label: '素早さ +1', changes: [[5, 1]] },
+  flamecharge:  { label: '素早さ +1', changes: [[5, 1]] },
+  scaleshot:    { label: '素早さ+1 / 防御-1', changes: [[5, 1], [2, -1]] },
+};
+
+const MOVE_FLAG_JA = {
+  contact: '接触技',
+  punch: 'パンチ技',
+  bite: 'あご技',
+  slicing: '切る技',
+  pulse: '波動技',
+  bullet: '弾・爆弾技',
+  sound: '音技',
+  crit: '確定急所',
 };
 
 const state = {
@@ -106,6 +129,8 @@ const state = {
   direction: 'def',
   activeOppMove: '',
   activeMyMove: '',
+  inspectedMoveId: '',
+  moveModalId: '',
 
   env: {
     weather: '',
@@ -651,23 +676,51 @@ function renderLeftStatsPane() {
       const mv = resolveDisplayMove(mId, opp);
       if (!mv) return '';
       const isCurrentCalcMove = state.direction === 'def' && state.activeOppMove === mId;
+      const isInspected = state.inspectedMoveId === mId;
       const catLabel = mv.cat === 'P' ? '物理' : mv.cat === 'S' ? '特殊' : '変化';
       const bpLabel = mv.cat === 'Z' ? (BOOST_MOVE_EFFECTS[mId]?.label || '変化') : `威力${mv.bp || '-'}`;
       const pctLabel = pct > 0 ? `${pct}%` : '候補';
+
+      const accText = mv.acc === 101 ? '必中' : mv.acc ? `${mv.acc}%` : '-';
+      const prioText = mv.prio > 0 ? `+${mv.prio}` : String(mv.prio || 0);
+      const effChips = [
+        ...(mv.eff || []).map((t) => `<span class="move-eff-chip accent">${escapeHtml(t)}</span>`),
+        ...(mv.fl || []).map((f) => MOVE_FLAG_JA[f] ? `<span class="move-eff-chip">${MOVE_FLAG_JA[f]}</span>` : ''),
+      ].join('');
+
+      const inlineDetailHtml = isInspected
+        ? `
+          <div class="move-inline-effect">
+            <div class="move-inline-meta">
+              <span>${catLabel} / 威力 ${mv.bp || '-'} / 命中 ${accText} / PP ${mv.pp || '-'} / 優先度 ${prioText}</span>
+              <div style="display:flex;gap:5px;align-items:center;">
+                <button type="button" class="mini-pill" data-open-move-modal="${mId}">📖 詳細・全技検索</button>
+                <button type="button" class="mini-pill" data-close-inline-move>✕</button>
+              </div>
+            </div>
+            <p class="move-inline-desc">${escapeHtml(mv.desc || '効果情報なし')}</p>
+            ${effChips ? `<div class="move-effect-tags">${effChips}</div>` : ''}
+          </div>
+        `
+        : '';
+
       return `
-        <button type="button" class="move-row t-${mv.type} ${isCurrentCalcMove ? 'active' : ''}" data-tap-opp-move="${mId}">
-          <span class="move-row-fill" style="width:${Math.min(100, pct || 35)}%"></span>
-          <span class="move-row-left">
-            <span class="move-rank">${index + 1}</span>
-            <span class="type-pill t-${mv.type}">${TYPE_JA[mv.type]}</span>
-            <span class="move-name">${escapeHtml(mv.ja)}</span>
-          </span>
-          <span class="move-meta">
-            <span class="cat-tag cat-${mv.cat}">${catLabel}</span>
-            <span class="bp-tag">${escapeHtml(bpLabel)}</span>
-            <span class="move-pct">${pctLabel}</span>
-          </span>
-        </button>
+        <div class="move-item-wrap">
+          <button type="button" class="move-row t-${mv.type} ${isCurrentCalcMove || isInspected ? 'active' : ''}" data-tap-opp-move="${mId}">
+            <span class="move-row-fill" style="width:${Math.min(100, pct || 35)}%"></span>
+            <span class="move-row-left">
+              <span class="move-rank">${index + 1}</span>
+              <span class="type-pill t-${mv.type}">${TYPE_JA[mv.type]}</span>
+              <span class="move-name">${escapeHtml(mv.ja)}</span>
+            </span>
+            <span class="move-meta">
+              <span class="cat-tag cat-${mv.cat}">${catLabel}</span>
+              <span class="bp-tag">${escapeHtml(bpLabel)}</span>
+              <span class="move-pct">${pctLabel}</span>
+            </span>
+          </button>
+          ${inlineDetailHtml}
+        </div>
       `;
     })
     .join('');
@@ -728,7 +781,7 @@ function renderLeftStatsPane() {
 
     <div class="sec-head">
       <h3 class="sec-title">⚔️ 採用技 使用率ランキング</h3>
-      <span class="sec-hint">技タップで即ダメ計（積み技はランク反映）</span>
+      <span class="sec-hint">タップで即ダメ計＋効果表示</span>
     </div>
     <div class="moves-list">${movesHtml}</div>
 
@@ -772,25 +825,48 @@ function renderLeftStatsPane() {
     btn.addEventListener('click', () => {
       const mId = btn.getAttribute('data-tap-opp-move');
       const mv = state.dex.moves[mId];
+      // Toggle inline effect card (open on tap; close if tapping same already-active move again)
+      const wasSameInspected = state.inspectedMoveId === mId;
+      state.inspectedMoveId = wasSameInspected ? '' : mId;
+
       if (mv?.cat === 'Z' && BOOST_MOVE_EFFECTS[mId]) {
         const eff = BOOST_MOVE_EFFECTS[mId];
         const firstStat = eff.changes[0][0];
-        const alreadyBoosted = opp.ranks[firstStat] >= eff.changes[0][1];
-        for (const [sIdx, delta] of eff.changes) {
-          opp.ranks[sIdx] = alreadyBoosted ? 0 : delta;
+        const alreadyBoosted = !wasSameInspected && opp.ranks[firstStat] >= eff.changes[0][1];
+        if (!wasSameInspected) {
+          for (const [sIdx, delta] of eff.changes) {
+            opp.ranks[sIdx] = alreadyBoosted ? 0 : Math.max(-6, Math.min(6, (opp.ranks[sIdx] || 0) + delta));
+          }
+          showToast(
+            alreadyBoosted
+              ? `${pDex.ja}のランク上昇をリセットしました`
+              : `${pDex.ja}: ${mv.ja}（${eff.label}）を反映しました`
+          );
+          saveOppTeam();
         }
-        showToast(
-          alreadyBoosted
-            ? `${pDex.ja}のランク上昇をリセットしました`
-            : `${pDex.ja}: ${mv.ja}（${eff.label}）を反映しました`
-        );
-        saveOppTeam();
         renderAll();
         return;
       }
-      state.direction = 'def';
-      state.activeOppMove = mId;
+      if (mv?.cat !== 'Z') {
+        state.direction = 'def';
+        state.activeOppMove = mId;
+      }
       renderAll();
+    });
+  });
+
+  container.querySelectorAll('[data-open-move-modal]').forEach((btn) => {
+    btn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      openMoveInfoModal(btn.getAttribute('data-open-move-modal'));
+    });
+  });
+
+  container.querySelectorAll('[data-close-inline-move]').forEach((btn) => {
+    btn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      state.inspectedMoveId = '';
+      renderLeftOppPane();
     });
   });
 
@@ -860,14 +936,18 @@ function renderRightCalcPane() {
   };
   const mySpeInfo = computeEffectiveSpeed(my, myDex, effEnvForSpe);
   const oppSpeInfo = computeEffectiveSpeed(opp, oppDex, effEnvForSpe);
+  const mySpeRk = my.ranks?.[5] || 0;
+  const oppSpeRk = opp.ranks?.[5] || 0;
+  const mySpeTag = mySpeRk !== 0 ? `[${mySpeRk > 0 ? `+${mySpeRk}` : mySpeRk}]` : '';
+  const oppSpeTag = oppSpeRk !== 0 ? `[${oppSpeRk > 0 ? `+${oppSpeRk}` : oppSpeRk}]` : '';
 
   let speCompareHtml = '';
   if (mySpeInfo.effSpe > oppSpeInfo.effSpe) {
-    speCompareHtml = `<span class="spd-faster">⚡ 自分が先制（自分 S${mySpeInfo.effSpe} ＞ 相手 S${oppSpeInfo.effSpe} / +${mySpeInfo.effSpe - oppSpeInfo.effSpe}）</span>`;
+    speCompareHtml = `<span class="spd-faster">⚡ 自分が先制（自分 S${mySpeInfo.effSpe}${mySpeTag} ＞ 相手 S${oppSpeInfo.effSpe}${oppSpeTag} / +${mySpeInfo.effSpe - oppSpeInfo.effSpe}）</span>`;
   } else if (mySpeInfo.effSpe < oppSpeInfo.effSpe) {
-    speCompareHtml = `<span class="spd-slower">⚠️ 相手が先制（自分 S${mySpeInfo.effSpe} ＜ 相手 S${oppSpeInfo.effSpe} / -${oppSpeInfo.effSpe - mySpeInfo.effSpe}）</span>`;
+    speCompareHtml = `<span class="spd-slower">⚠️ 相手が先制（自分 S${mySpeInfo.effSpe}${mySpeTag} ＜ 相手 S${oppSpeInfo.effSpe}${oppSpeTag} / -${oppSpeInfo.effSpe - mySpeInfo.effSpe}）</span>`;
   } else {
-    speCompareHtml = `<span class="spd-tie">⚖️ 同速 50%（自分 S${mySpeInfo.effSpe} ＝ 相手 S${oppSpeInfo.effSpe}）</span>`;
+    speCompareHtml = `<span class="spd-tie">⚖️ 同速 50%（自分 S${mySpeInfo.effSpe}${mySpeTag} ＝ 相手 S${oppSpeInfo.effSpe}${oppSpeTag}）</span>`;
   }
 
   const guaranteedRemPct = Math.max(0, Math.min(100, (res.remMinHp / Math.max(1, res.defHp)) * 100));
@@ -1005,6 +1085,15 @@ function renderRightCalcPane() {
       ? `<button type="button" class="party-tab-btn add-new" id="btn-quick-add-party" title="新しいマイパーティを登録（最大6個）">＋ PT追加 (${registeredCount}/${MAX_MY_PARTIES})</button>`
       : '';
 
+  const activeMvDisp = resolveDisplayMove(moveId, attacker) || moveData;
+  const activeMvAcc = activeMvDisp?.acc === 101 ? '必中' : activeMvDisp?.acc ? `${activeMvDisp.acc}%` : '-';
+  const activeMvPrio = activeMvDisp?.prio > 0 ? `+${activeMvDisp.prio}` : String(activeMvDisp?.prio || 0);
+  const activeMvCat = activeMvDisp?.cat === 'P' ? '物理' : activeMvDisp?.cat === 'S' ? '特殊' : '変化';
+  const activeMvEffTags = [
+    ...(activeMvDisp?.eff || []),
+    ...(activeMvDisp?.fl || []).map((f) => MOVE_FLAG_JA[f]).filter(Boolean),
+  ];
+
   container.innerHTML = `
     <div class="dir-switch" role="tablist" aria-label="計算方向の切り替え">
       <button type="button" class="dir-btn def-mode ${isDefMode ? 'active' : ''}" id="btn-dir-def">
@@ -1017,7 +1106,7 @@ function renderRightCalcPane() {
 
     <div class="result-box">
       <div class="matchup-line">
-        <span>${escapeHtml(atkDex.ja)} の <strong>${escapeHtml(res.moveName || moveData?.ja || '')}</strong> ${res.hitLabel ? `(${res.hitLabel})` : ''} → ${escapeHtml(defDex.ja)}</span>
+        <span>${escapeHtml(atkDex.ja)} の <button type="button" class="move-headline-btn" data-open-move-modal="${moveId}" title="タップでこの技の効果を見る">${escapeHtml(res.moveName || moveData?.ja || '')} ℹ️</button> ${res.hitLabel ? `(${res.hitLabel})` : ''} → ${escapeHtml(defDex.ja)}</span>
         ${multBadge}
       </div>
       <div class="result-headline">
@@ -1057,6 +1146,19 @@ function renderRightCalcPane() {
         </select>
         <button type="button" class="env-chip ${state.env.isCrit ? 'active' : ''}" id="btn-toggle-crit">急所</button>
       </div>
+      ${
+        activeMvDisp
+          ? `
+        <button type="button" class="active-move-effect-bar" data-open-move-modal="${moveId}" title="タップして全851技の効果詳細・検索を開く">
+          <span class="active-move-effect-top">
+            <span>📖 ${escapeHtml(activeMvDisp.ja)}の効果（${activeMvCat} / 威力${activeMvDisp.bp || '-'} / 命中${activeMvAcc} / PP${activeMvDisp.pp || '-'} / 優先度${activeMvPrio}）</span>
+            <span>全技検索 ▸</span>
+          </span>
+          <span class="active-move-effect-text">${escapeHtml(activeMvDisp.desc || '効果情報なし')}${activeMvEffTags.length ? ` 【${escapeHtml(activeMvEffTags.join('・'))}】` : ''}</span>
+        </button>
+      `
+          : ''
+      }
     </div>
 
     <div class="fighters-adjust-grid">
@@ -1124,6 +1226,42 @@ function buildMoveDropdownOptions(pokeId, currentMoveId, fighter = null) {
   return `<optgroup label="主な採用技・テラバースト">${topOpts}</optgroup><optgroup label="その他の全攻撃技">${otherOpts}</optgroup>`;
 }
 
+const RANK_STAGE_MULT_LABELS = {
+  6: '+6 (4.0倍)',
+  5: '+5 (3.5倍)',
+  4: '+4 (3.0倍)',
+  3: '+3 (2.5倍)',
+  2: '+2 (2.0倍)',
+  1: '+1 (1.5倍)',
+  0: '±0 (1.0倍)',
+  '-1': '-1 (0.67倍)',
+  '-2': '-2 (0.50倍)',
+  '-3': '-3 (0.40倍)',
+  '-4': '-4 (0.33倍)',
+  '-5': '-5 (0.29倍)',
+  '-6': '-6 (0.25倍)',
+};
+
+function renderRankStepperRow(side, statIdx, label, curRank) {
+  const rk = Math.max(-6, Math.min(6, Number(curRank) || 0));
+  const opts = [6, 5, 4, 3, 2, 1, 0, -1, -2, -3, -4, -5, -6]
+    .map((v) => `<option value="${v}" ${v === rk ? 'selected' : ''}>${RANK_STAGE_MULT_LABELS[v]}</option>`)
+    .join('');
+  const cls = rk > 0 ? 'rk-pos' : rk < 0 ? 'rk-neg' : '';
+
+  return `
+    <div class="field-row">
+      <span>${label}</span>
+      <div class="rank-stepper-full">
+        <button type="button" class="rk-step-btn" data-rank-delta-${side}="${statIdx}:-1" ${rk <= -6 ? 'disabled' : ''} aria-label="${label}を1段階下げる">−</button>
+        <select class="ctrl-select rk-select ${cls}" data-rank-select-${side}="${statIdx}" aria-label="${label}">${opts}</select>
+        <button type="button" class="rk-step-btn" data-rank-delta-${side}="${statIdx}:1" ${rk >= 6 ? 'disabled' : ''} aria-label="${label}を1段階上げる">＋</button>
+        ${rk !== 0 ? `<button type="button" class="rk-reset-btn" data-rank-set-${side}="${statIdx}:0" title="${label}を0に戻す">0</button>` : ''}
+      </div>
+    </div>
+  `;
+}
+
 function renderFighterAdjustCard(side, fighter, pDex, isAttacker) {
   const st = state.statMap.get(fighter.id);
   const stats = computeStatsLv50(pDex.bs, fighter.evs, fighter.ivs, fighter.nature, pDex.id);
@@ -1165,16 +1303,13 @@ function renderFighterAdjustCard(side, fighter, pDex, isAttacker) {
   const activeMoveId = state.direction === 'def' ? state.activeOppMove : state.activeMyMove;
   const activeMove = state.dex.moves[activeMoveId];
   const isPhysMove = activeMove?.cat === 'P';
-  const relStatIdx = isAttacker ? (isPhysMove ? 1 : 3) : (isPhysMove ? 2 : 4);
-  const relLabel = STAT_KEYS[relStatIdx];
+  let relStatIdx = isAttacker ? (isPhysMove ? 1 : 3) : (isPhysMove ? 2 : 4);
+  if (isAttacker && activeMoveId === 'bodypress') relStatIdx = 2;
+  if (!isAttacker && ['psyshock', 'psystrike', 'secretsword'].includes(activeMoveId)) relStatIdx = 2;
+  if (!isAttacker && activeMoveId === 'foulplay') relStatIdx = 1;
+  const relLabel = `${STAT_KEYS[relStatIdx]}ランク`;
   const curRank = fighter.ranks?.[relStatIdx] || 0;
-
-  const rankSteps = [-2, -1, 0, 1, 2]
-    .map((rk) => {
-      const lbl = rk > 0 ? `+${rk}` : `${rk}`;
-      return `<button type="button" class="rk-btn ${curRank === rk ? 'active' : ''}" data-rank-${side}="${relStatIdx}:${rk}">${lbl}</button>`;
-    })
-    .join('');
+  const curSpeRank = fighter.ranks?.[5] || 0;
 
   const regTeraBtn =
     side === 'my' && fighter.regTera && fighter.regTera !== 'none'
@@ -1201,10 +1336,8 @@ function renderFighterAdjustCard(side, fighter, pDex, isAttacker) {
         <span>特性</span>
         <select class="ctrl-select" data-abil-${side}>${abilOpts}</select>
       </div>
-      <div class="field-row">
-        <span>${relLabel}ランク</span>
-        <div class="rank-stepper">${rankSteps}</div>
-      </div>
+      ${renderRankStepperRow(side, relStatIdx, relLabel, curRank)}
+      ${renderRankStepperRow(side, 5, 'Sランク', curSpeRank)}
       <div style="margin-top:7px;display:flex;justify-content:space-between;align-items:center;gap:6px;flex-wrap:wrap;">
         <span style="font-size:0.7rem;color:var(--ink-muted);font-weight:700;">実数値 ${stats.join('-')}</span>
         <div style="display:flex;gap:4px;flex-wrap:wrap;align-items:center;">
@@ -1261,6 +1394,12 @@ function wireRightPaneEvents(container, opp, my, isDefMode) {
     state.direction = 'atk';
     syncDefaultMoves();
     renderAll();
+  });
+
+  container.querySelectorAll('[data-open-move-modal]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      openMoveInfoModal(btn.getAttribute('data-open-move-modal'));
+    });
   });
 
   container.querySelectorAll('[data-switch-party]').forEach((btn) => {
@@ -1377,10 +1516,31 @@ function wireRightPaneEvents(container, opp, my, isDefMode) {
       renderAll();
     });
 
-    container.querySelectorAll(`[data-rank-${side}]`).forEach((btn) => {
+    container.querySelectorAll(`[data-rank-delta-${side}]`).forEach((btn) => {
       btn.addEventListener('click', () => {
-        const [sIdx, rk] = btn.getAttribute(`data-rank-${side}`).split(':').map(Number);
-        fighter.ranks[sIdx] = rk;
+        const [sIdx, delta] = btn.getAttribute(`data-rank-delta-${side}`).split(':').map(Number);
+        if (!Array.isArray(fighter.ranks)) fighter.ranks = [0, 0, 0, 0, 0, 0];
+        fighter.ranks[sIdx] = Math.max(-6, Math.min(6, (fighter.ranks[sIdx] || 0) + delta));
+        saveFn();
+        renderAll();
+      });
+    });
+
+    container.querySelectorAll(`[data-rank-select-${side}]`).forEach((sel) => {
+      sel.addEventListener('change', (e) => {
+        const sIdx = Number(sel.getAttribute(`data-rank-select-${side}`));
+        if (!Array.isArray(fighter.ranks)) fighter.ranks = [0, 0, 0, 0, 0, 0];
+        fighter.ranks[sIdx] = Math.max(-6, Math.min(6, Number(e.target.value) || 0));
+        saveFn();
+        renderAll();
+      });
+    });
+
+    container.querySelectorAll(`[data-rank-set-${side}]`).forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const [sIdx, rk] = btn.getAttribute(`data-rank-set-${side}`).split(':').map(Number);
+        if (!Array.isArray(fighter.ranks)) fighter.ranks = [0, 0, 0, 0, 0, 0];
+        fighter.ranks[sIdx] = Math.max(-6, Math.min(6, rk));
         saveFn();
         renderAll();
       });
@@ -2123,10 +2283,13 @@ function renderMyTeamEditor() {
       const curM = cur.moves?.[mIdx] || '';
       const opts = buildMoveDropdownOptions(cur.id, curM, cur);
       return `
-        <select class="ctrl-select" data-myedit-move="${mIdx}">
-          <option value="">-- 技${mIdx + 1} --</option>
-          ${opts}
-        </select>
+        <div class="myedit-move-row">
+          <select class="ctrl-select" data-myedit-move="${mIdx}">
+            <option value="">-- 技${mIdx + 1} --</option>
+            ${opts}
+          </select>
+          <button type="button" class="mini-pill" data-myedit-inspect-move="${mIdx}" title="この技の効果を見る">📖</button>
+        </div>
       `;
     })
     .join('');
@@ -2576,6 +2739,159 @@ function renderMyTeamEditor() {
       renderAll();
     });
   });
+
+  container.querySelectorAll('[data-myedit-inspect-move]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const mIdx = Number(btn.getAttribute('data-myedit-inspect-move'));
+      const mId = cur.moves?.[mIdx] || '';
+      openMoveInfoModal(mId);
+    });
+  });
+}
+
+/* ==========================================================================
+   Move Effect Detail & All-851 Move Effect Dictionary Modal
+   ========================================================================== */
+
+function openMoveInfoModal(moveId = '') {
+  const modal = document.getElementById('modal-move-info');
+  if (!modal || !state.dex?.moves) return;
+  const fallbackId = state.direction === 'def' ? state.activeOppMove : state.activeMyMove;
+  const resolvedId = (moveId && state.dex.moves[moveId]) ? moveId : (fallbackId && state.dex.moves[fallbackId] ? fallbackId : 'closecombat');
+  state.moveModalId = resolvedId;
+  modal.hidden = false;
+
+  const searchInp = document.getElementById('move-dict-search');
+  if (searchInp) searchInp.value = '';
+  renderMoveInfoCard(resolvedId);
+  renderMoveDictList('');
+}
+
+function renderMoveInfoCard(moveId) {
+  const body = document.getElementById('move-info-card-body');
+  if (!body || !state.dex?.moves) return;
+  const mv = state.dex.moves[moveId];
+  if (!mv) {
+    body.innerHTML = `<p style="color:var(--ink-muted);font-weight:700;">技を選択すると詳細な効果が表示されます。</p>`;
+    return;
+  }
+
+  const catLabel = mv.cat === 'P' ? '物理' : mv.cat === 'S' ? '特殊' : '変化';
+  const accText = mv.acc === 101 ? '必中' : mv.acc ? `${mv.acc}%` : '-';
+  const prioText = mv.prio > 0 ? `+${mv.prio}` : String(mv.prio || 0);
+  const effTags = [
+    ...(mv.eff || []).map((t) => `<span class="move-eff-chip accent">${escapeHtml(t)}</span>`),
+    ...(mv.fl || []).map((f) => MOVE_FLAG_JA[f] ? `<span class="move-eff-chip">${MOVE_FLAG_JA[f]}</span>` : ''),
+  ].join('');
+
+  body.innerHTML = `
+    <div class="move-info-card">
+      <div class="move-info-head">
+        <div style="display:flex;align-items:center;gap:7px;flex-wrap:wrap;">
+          <span class="type-pill t-${mv.type}">${TYPE_JA[mv.type] || mv.type}</span>
+          <span class="cat-tag cat-${mv.cat}">${catLabel}</span>
+          <span class="move-info-name">${escapeHtml(mv.ja)}</span>
+        </div>
+        <span style="font-size:0.72rem;font-weight:700;color:var(--ink-muted);">${escapeHtml(mv.en || '')}</span>
+      </div>
+      <div class="move-stat-grid">
+        <div class="move-stat-box"><span class="move-stat-label">威力</span><span class="move-stat-val">${mv.bp || '-'}</span></div>
+        <div class="move-stat-box"><span class="move-stat-label">命中</span><span class="move-stat-val">${accText}</span></div>
+        <div class="move-stat-box"><span class="move-stat-label">PP</span><span class="move-stat-val">${mv.pp || '-'}</span></div>
+        <div class="move-stat-box"><span class="move-stat-label">優先度</span><span class="move-stat-val">${prioText}</span></div>
+      </div>
+      <p class="move-inline-desc" style="font-size:0.84rem;line-height:1.6;">${escapeHtml(mv.desc || '効果情報なし')}</p>
+      ${effTags ? `<div class="move-effect-tags">${effTags}</div>` : ''}
+    </div>
+  `;
+}
+
+function renderMoveDictList(query) {
+  const listEl = document.getElementById('move-dict-list');
+  if (!listEl || !state.dex?.moves) return;
+  const q = normalizeSearchQuery(query);
+
+  // Order: current active opponent/my moves first when query is empty, otherwise search all 851 moves
+  const opp = getActiveOpp();
+  const my = getActiveMy();
+  const priorityIds = new Set([
+    state.moveModalId,
+    ...(opp ? (state.statMap.get(opp.id)?.moves || []).map(([m]) => m) : []),
+    ...(my?.moves || []),
+  ]);
+
+  const allEntries = Object.entries(state.dex.moves);
+  let matched;
+  if (!q) {
+    const prioList = [...priorityIds].filter((id) => state.dex.moves[id]).map((id) => [id, state.dex.moves[id]]);
+    const rest = allEntries
+      .filter(([id]) => !priorityIds.has(id))
+      .sort((a, b) => a[1].ja.localeCompare(b[1].ja, 'ja'))
+      .slice(0, 60);
+    matched = [...prioList, ...rest];
+  } else {
+    matched = allEntries
+      .filter(([id, mv]) => {
+        const descNorm = normalizeSearchQuery(mv.desc || '');
+        const effNorm = normalizeSearchQuery((mv.eff || []).join(' '));
+        const flagNorm = normalizeSearchQuery((mv.fl || []).map((f) => MOVE_FLAG_JA[f] || '').join(' '));
+        const typeNorm = normalizeSearchQuery(TYPE_JA[mv.type] || '');
+        return (
+          (mv.hira && mv.hira.includes(q)) ||
+          mv.ja.toLowerCase().includes(q) ||
+          (mv.en && mv.en.toLowerCase().includes(q)) ||
+          id.includes(q) ||
+          descNorm.includes(q) ||
+          effNorm.includes(q) ||
+          flagNorm.includes(q) ||
+          typeNorm.includes(q)
+        );
+      })
+      .sort((a, b) => {
+        const aName = (a[1].hira?.startsWith(q) || a[1].ja.toLowerCase().startsWith(q)) ? 0 : 1;
+        const bName = (b[1].hira?.startsWith(q) || b[1].ja.toLowerCase().startsWith(q)) ? 0 : 1;
+        if (aName !== bName) return aName - bName;
+        return a[1].ja.localeCompare(b[1].ja, 'ja');
+      })
+      .slice(0, 80);
+  }
+
+  if (!matched.length) {
+    listEl.innerHTML = `<p style="text-align:center;color:var(--ink-muted);padding:14px;font-weight:700;">該当する技が見つかりません</p>`;
+    return;
+  }
+
+  listEl.innerHTML = matched
+    .map(([id, mv]) => {
+      const catLabel = mv.cat === 'P' ? '物理' : mv.cat === 'S' ? '特殊' : '変化';
+      const accText = mv.acc === 101 ? '必中' : mv.acc ? `${mv.acc}` : '-';
+      const act = id === state.moveModalId;
+      return `
+        <button type="button" class="move-dict-row ${act ? 'active' : ''}" data-pick-dict-move="${id}">
+          <div class="move-dict-row-top">
+            <div style="display:flex;align-items:center;gap:5px;flex-wrap:wrap;">
+              <span class="type-pill t-${mv.type}" style="padding:1px 6px;font-size:0.65rem;">${TYPE_JA[mv.type] || mv.type}</span>
+              <span class="cat-tag cat-${mv.cat}">${catLabel}</span>
+              <strong style="font-size:0.82rem;">${escapeHtml(mv.ja)}</strong>
+            </div>
+            <span style="font-size:0.7rem;font-weight:800;color:var(--ink-muted);">威力${mv.bp || '-'} / 命中${accText} / PP${mv.pp || '-'}</span>
+          </div>
+          <div class="move-dict-row-desc">${escapeHtml(mv.desc || '')}</div>
+        </button>
+      `;
+    })
+    .join('');
+
+  listEl.querySelectorAll('[data-pick-dict-move]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const id = btn.getAttribute('data-pick-dict-move');
+      state.moveModalId = id;
+      renderMoveInfoCard(id);
+      listEl.querySelectorAll('.move-dict-row').forEach((el) => {
+        el.classList.toggle('active', el.getAttribute('data-pick-dict-move') === id);
+      });
+    });
+  });
 }
 
 /* ==========================================================================
@@ -2692,8 +3008,8 @@ async function init() {
   try {
     loadSpriteSignatures().catch(() => {});
     const [dexRes, statsRes] = await Promise.all([
-      fetch('./data/dex.json'),
-      fetch('./data/stats-latest.json'),
+      fetch('./data/dex.json?v=20270102a'),
+      fetch('./data/stats-latest.json?v=20270102a'),
     ]);
     state.dex = await dexRes.json();
     state.latestStats = await statsRes.json();
@@ -3068,6 +3384,13 @@ function wireGlobalControls() {
     }
   });
 
+  document.getElementById('btn-open-move-dict')?.addEventListener('click', () => {
+    openMoveInfoModal('');
+  });
+  document.getElementById('move-dict-search')?.addEventListener('input', (e) => {
+    renderMoveDictList(e.target.value);
+  });
+
   document.getElementById('btn-open-history')?.addEventListener('click', openHistoryModal);
   document.getElementById('btn-save-in-history')?.addEventListener('click', () => {
     recordCurrentOpponentToHistory('編成記録');
@@ -3115,6 +3438,11 @@ function wireGlobalControls() {
 
   window.addEventListener('keydown', (e) => {
     if (e.key === 'Escape') {
+      const moveModal = document.getElementById('modal-move-info');
+      if (moveModal && !moveModal.hidden) {
+        moveModal.hidden = true;
+        return;
+      }
       const picker = document.getElementById('modal-picker');
       if (picker && !picker.hidden) {
         picker.hidden = true;

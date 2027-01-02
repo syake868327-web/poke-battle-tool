@@ -64,7 +64,7 @@
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@600;700;800;900&family=Noto+Sans+JP:wght@500;700;800;900&display=swap" rel="stylesheet" />
 
-  <link rel="stylesheet" href="./index.css?v=20261227b" />
+  <link rel="stylesheet" href="./index.css?v=20270102a" />
 </head>
 <body>
   <!-- Top Brand & Global Actions Header -->
@@ -76,6 +76,7 @@
     </div>
     <div class="header-actions">
       <span id="reg-badge" class="reg-badge">最新レギュ集計</span>
+      <button type="button" class="hdr-btn" id="btn-open-move-dict" title="全851技の効果・威力・追加効果を検索">📖 技効果</button>
       <button type="button" class="hdr-btn" id="btn-open-history" title="記録した相手編成の履歴">📋 履歴</button>
       <button type="button" class="hdr-btn" id="btn-theme-toggle" aria-label="ダークモード切替" title="ライト/ダーク切替">🌓</button>
     </div>
@@ -305,9 +306,31 @@
     </div>
   </div>
 
+  <!-- Modal 6 (Top Layer z-index:140): Move Effect Detail & All-851 Move Effect Dictionary -->
+  <div class="modal-backdrop modal-top" id="modal-move-info" hidden>
+    <div class="modal-panel" role="dialog" aria-modal="true" aria-labelledby="move-info-title">
+      <div class="modal-head">
+        <h2 class="modal-title" id="move-info-title">📖 技の効果詳細（全851技対応）</h2>
+        <button type="button" class="close-btn" id="btn-close-move-info" data-close-modal="modal-move-info" aria-label="閉じる">✕</button>
+      </div>
+      <div id="move-info-card-body"></div>
+      <div style="margin-top:12px;padding-top:10px;border-top:1px solid var(--border-subtle);">
+        <input
+          type="search"
+          id="move-dict-search"
+          class="picker-search-input"
+          style="margin-bottom:8px;height:38px;font-size:0.84rem;"
+          placeholder="他の技の効果も検索（例: ひるみ / 先制 / 素早さ / トリック / インファイト）"
+          autocomplete="off"
+        />
+        <div class="move-dict-list" id="move-dict-list"></div>
+      </div>
+    </div>
+  </div>
+
   <!-- Floating Toast Feedback -->
   <div id="toast-msg" class="toast-msg" role="status" aria-live="polite" hidden></div>
 
-  <script type="module" src="./js/app.js?v=20261227b"></script>
+  <script type="module" src="./js/app.js?v=20270102a"></script>
 </body>
 </html>

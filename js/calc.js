@@ -463,7 +463,7 @@ export function calculateDamage({
     const sAtk = computeEffectiveSpeed(attacker, atkDex, effEnv).effSpe;
     const sDef = computeEffectiveSpeed(defender, defDex, effEnv).effSpe;
     bp = Math.min(150, Math.floor((25 * sDef) / Math.max(1, sAtk)) + 1);
-  } else if (moveId === 'storedpower' || moveId === 'powerTRIP') {
+  } else if (moveId === 'storedpower' || moveId === 'powertrip') {
     const posStages = (attacker.ranks || []).reduce((acc, r) => acc + (r > 0 ? r : 0), 0);
     bp = 20 + 20 * posStages;
   }
